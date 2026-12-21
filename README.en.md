@@ -5,7 +5,7 @@
 <h1 align="center">VideoGrab</h1>
 
 <p align="center">
-  A lightweight macOS menu bar app: <strong>copy a video link, open the panel, save it locally</strong>.
+  <strong>Open the panel at the top of your Mac screen, paste a link and download.</strong>
 </p>
 
 <p align="center">
@@ -20,21 +20,31 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshot.png" width="380" alt="VideoGrab screenshot">
+  <a href="https://github.com/aright8-sys/VideoGrab/releases/latest/download/VideoGrab.dmg"><strong>Download DMG</strong></a> ·
+  <a href="https://github.com/aright8-sys/VideoGrab/releases/latest/download/VideoGrab.zip">Download ZIP</a> ·
+  <a href="https://github.com/aright8-sys/VideoGrab/releases/latest">Release notes</a>
 </p>
 
-It lives in your menu bar. Copy a video URL, open the panel (it auto-fills), pick a quality, and save locally. Ships with yt-dlp + ffmpeg and handles per-site network routing automatically.
+<p align="center">
+  <img src="docs/VideoGrab.png" width="600" alt="VideoGrab download panel">
+</p>
 
-- 🪶 **Lightweight** — native Swift + SwiftUI, no third-party dependencies
-- 🔗 **Common video sites** — built-in engine, plus dedicated parsers where needed. WeChat Channels is recognized but not downloadable
-- 🌐 **Smart routing** — CN sites connect directly; overseas sites auto-detect local Clash proxy ports
-- 🍪 **Login cookies** — sites that need a login read Chrome cookies automatically
-- 📋 **Clipboard auto-collect** — a persistent clipboard watcher adds every video URL you copy in the browser straight to the download list (toggle it off in the panel); pasting a whole block of links works too, duplicates are ignored
-- 📚 **Batch download queue** — multiple links download one by one with "n of N" progress; a single failure doesn't break the queue, and you get exactly one notification at the end
-- 📊 **Progress & notify** — live progress bar; system notification on completion; click to open save folder
-- 🔍 **Check for updates** — one click queries GitHub Releases; you can install and relaunch from the panel, or open the web download page
+## Get started
 
-> 📦 **Download**: grab the prebuilt `VideoGrab.zip` from [Releases](https://github.com/aright8-sys/VideoGrab/releases/latest), or build it yourself (see below).
+Requires **Apple Silicon and macOS 14 or later**. Open the DMG and drag VideoGrab into Applications. The app is locally signed and has not been notarized by Apple.
+
+Hover at the top center of your screen or press **Control–Option–D**. On displays without a notch, look for a small floating bar. Paste a link, choose a quality and click Download.
+
+Use the window icon to manage tasks and accounts. Closing the main window keeps the panel available. To quit, choose Settings → About → Quit VideoGrab.
+
+## What's in 3.0.5
+
+- Open a finished download or reveal it in Finder. Dismissing the result keeps the file and its history entry.
+- Pause and resume downloads, choose playlist items or torrent files, and search past downloads.
+- Export subtitles, clips, cover art and Bilibili comments. HDR exports use stream copy and separate ASS comments to preserve color.
+- Sign in with a QR code, a dedicated browser window or a cookies.txt file. Credentials, queued tasks and history are encrypted locally. Chrome access is opt-in. macOS may prompt for Keychain access after an update.
+
+See [components and licenses](docs/components.md) and [test results](docs/verification.md).
 
 ## 🆕 Changelog
 
@@ -96,8 +106,8 @@ A major release with a fully reworked interface and experience:
 >
 > **Where your data goes**:
 > - **Downloads**: yt-dlp runs locally; files are saved to a folder you choose.
-> - **Login cookies**: read from your local Chrome browser only when a site needs a login session;
->   never uploaded or sent elsewhere.
+> - **Login cookies**: saved locally and sent to the relevant sites for authentication.
+> - **BitTorrent** connects directly to trackers and peers. File uploads are disabled.
 > - **Core updates**: "Update core" fetches the latest yt-dlp from GitHub (overseas; uses local proxy).
 > - **Update check**: queries the GitHub API for the latest version number; choosing one-tap install downloads the zip from GitHub and replaces the app locally. Read-only; nothing is uploaded.
 >
@@ -112,8 +122,8 @@ Different sites need opposite network paths; the app picks automatically by host
 | Kind | Route |
 | --- | --- |
 | CN sites | Direct |
-| Login-gated sites | Chrome cookies |
-| Overseas sites | Local Clash proxy (7897/7890, etc.) |
+| Login-gated sites | Site login or optional Chrome fallback |
+| Overseas sites | Detected local proxy or direct connection |
 | Vimeo | Not supported now (removed; video is DRM-protected) |
 | WeChat Channels | Title lookup only; no download |
 
@@ -121,18 +131,18 @@ On launch, inherited `*_proxy` environment variables are cleared so GUI and term
 
 ### Download core
 
-`build-app.sh` downloads yt-dlp and ffmpeg into `Resources/bin/` and bundles them into `.app`.
+The first build verifies yt-dlp, compiles FFmpeg from pinned sources and bundles both executables.
 On first run they are copied to `~/Library/Application Support/VideoGrab/bin/` (writable, self-updatable).
 
 ### What is "Update core"?
 
-The "Update core" button at the bottom of the panel upgrades the **yt-dlp** download engine. VideoGrab itself is only the GUI shell — yt-dlp (with ffmpeg) does the actual page parsing, stream fetching, and muxing, hence the "core". Video sites change their pages and anti-bot measures often, which can break an older yt-dlp. **When a link suddenly fails to download, click "Update core" first**: it runs `yt-dlp -U`, self-updates the writable copy in Application Support (no reinstall needed), uses your local proxy or a direct connection automatically, and shows the new version when done.
+The "Update core" button in Settings → About upgrades the **yt-dlp** download engine. The Go engine handles range requests and torrents. FFmpeg handles muxing and exports. Video sites change their pages and anti-bot measures often, which can break an older yt-dlp. **When a link suddenly fails to download, click "Update core" first**: it runs `yt-dlp -U`, self-updates the writable copy in Application Support (no reinstall needed), uses your local proxy or a direct connection automatically, and shows the new version when done.
 
 ### What is "Check for updates"?
 
-The "Check for updates" button in the bottom-right upgrades VideoGrab itself. It queries GitHub Releases for the latest version and compares it with the local one:
+The "Check for updates" button in Settings → About upgrades VideoGrab itself. It queries GitHub Releases for the latest version and compares it with the local one:
 
-- **New version available**: a banner appears. If the Release includes `VideoGrab.zip` and a sha256 digest, tap **Update now** to download, verify, replace, and relaunch; **Web download** still opens the Release page.
+- **New version available** — choose **Install and Relaunch** when the release includes `VideoGrab.zip` and a SHA-256 digest. **View Release Notes** opens the release page.
 - **Already up to date**: a brief note with the current version.
 - The query goes to the GitHub API (overseas; uses your local proxy or a direct connection automatically). The anonymous API allows 60 requests/hour — plenty for manual checks.
 - Auto-update only accepts this repo's tagged GitHub asset URLs and checks SHA-256 against GitHub's digest. There is no Developer ID, so quarantine is cleared and the bundle is ad-hoc signed only after that verification, so the new instance can launch.
@@ -140,41 +150,20 @@ The "Check for updates" button in the bottom-right upgrades VideoGrab itself. It
 
 ## Build & run
 
-Requires macOS 14+ and a Swift toolchain (Xcode or the Command Line Tools is enough — you don't need to
-open Xcode).
+Use an Apple Silicon Mac with Xcode Command Line Tools, Python 3 and a Go toolchain compatible with `engine/go.mod`. The first build creates an isolated Python environment in `.build/oss/` and builds the media tools. Run `./build-app.sh` and open `dist/3.0.5/VideoGrab.app`. Build outputs include ZIP, DMG, media component sources, a manifest and checksums.
 
-```bash
-./build-app.sh            # compile and package into VideoGrab.app
-open VideoGrab.app        # run
-cp -r VideoGrab.app /Applications/   # install (optional)
-```
+### Notes
 
-```bash
-swift build               # compile only
-swift test                # parser tests
-```
-
-## Usage
-
-1. After launching, click the ⬇️ icon in the menu bar.
-2. Copy a video URL — one or many; copying a whole block from a text file works too. Links are collected into the panel's list automatically, no manual pasting needed.
-3. Pick a quality and click "Download". With multiple links the button shows the count and downloads them as a queue, notifying you once at the end.
-4. **Login-gated content**: if a "Chrome Safe Storage" Keychain prompt appears, click
-   "Always Allow" and enter your password (once only). Sign in to the site in Chrome first.
-5. **YouTube and other overseas sites**: start your local Clash (or similar) proxy first.
-6. **Vimeo**: not supported now (video is DRM-protected; the dedicated downloader was removed).
-7. **WeChat Channels**: download is not supported.
-8. **Check for updates**: use the "Check for updates" button in the bottom-right; a new version can be installed in one tap. Clipboard auto-collect can be turned off from the link-list toolbar.
+Use the account settings to sign in or import your own cookies.txt. TV login requires an authorized application key and secret. Direct links without HTTP Range support restart from the beginning. Subtitle and artwork availability varies by site. Keep local torrent files in place to resume. This build excludes cloud drives, Telegram, ED2K, live recording and comment exports.
 
 ## Project layout
 
 ```
 Sources/VideoGrab/
-  VideoGrabApp.swift       App entry + MenuBarExtra
+  VideoGrabApp.swift       App lifecycle and global shortcut
   AppState.swift           State, clipboard auto-collect, batch queue scheduling
   Downloader.swift         yt-dlp wrapper, proxy routing, progress parsing
   Sites.swift              Site matching and URL trimming
-  PopoverView.swift        Popover panel UI
   Notify.swift             Download-complete notifications
   UpdateChecker.swift      GitHub Releases update check
   SelfUpdater.swift        Download zip, verify hash, replace and relaunch

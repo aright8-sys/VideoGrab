@@ -1,11 +1,6 @@
 import Foundation
 
-// 新片场文章页(www.xinpianchang.com/aXXXX)被网宿(Wangsu) FEC 的 JS 反爬挡住，yt-dlp 直接抓 HTML
-// 只会拿到「安全检测中」挑战页(403/406)，且 cookie/header/TLS 指纹/无头浏览器都过不去。
-//
-// 绕开办法：移动端分享页 app.xinpianchang.com/article/{id} 不在 WAF 后面，直接返回含 vid+appKey
-// 的 JSON；而媒体接口 mod-api.xinpianchang.com 本就开放。于是纯 HTTP 两步拿到直链 mp4，
-// 再交给 yt-dlp 下载，全程不需要浏览器。
+// 解析公开分享页的作品信息和播放器返回的可用清晰度。
 enum XinpianchangResolver {
     struct Resolved { let mp4: String; let title: String }
     enum ResolveError: LocalizedError {
@@ -21,7 +16,7 @@ enum XinpianchangResolver {
     }
 
     static func isXinpianchang(_ host: String) -> Bool {
-        host.lowercased().contains("xinpianchang.com")
+        Sites.isXinpianchang(host)
     }
 
     // 移动端 UA，走 app 分享页那套接口
@@ -45,7 +40,8 @@ enum XinpianchangResolver {
             completion(.failure(ResolveError.notArticle)); return
         }
         // 1) 分享页拿 vid + appKey
-        request("https://app.xinpianchang.com/article/\(id)") { data, errMsg in
+        let share = "https://app.xinpianchang.com/article/\(id)"
+        request(share, referer: "https://www.xinpianchang.com/") { data, errMsg in
             if let errMsg { completion(.failure(ResolveError.network(errMsg))); return }
             guard let data, let html = String(data: data, encoding: .utf8),
                   let (vid, appKey) = extractVidAppKey(html) else {
@@ -53,7 +49,7 @@ enum XinpianchangResolver {
             }
             // 2) mod-api 拿直链 mp4
             let api = "https://mod-api.xinpianchang.com/mod/api/v2/media/\(vid)?appKey=\(appKey)"
-            request(api) { mediaData, errMsg2 in
+            request(api, referer: share) { mediaData, errMsg2 in
                 if let errMsg2 { completion(.failure(ResolveError.network(errMsg2))); return }
                 guard let mediaData, let picked = pickMP4(mediaData, quality: quality) else {
                     completion(.failure(ResolveError.noFormat)); return
@@ -118,16 +114,17 @@ enum XinpianchangResolver {
     }
 
     // 回调：成功给 data、失败给错误串（二选一）
-    private static func request(_ urlString: String,
+    private static func request(_ urlString: String, referer: String,
                                 done: @escaping (Data?, String?) -> Void) {
         guard let u = URL(string: urlString) else { done(nil, "链接无效"); return }
         var req = URLRequest(url: u)
         req.setValue(ua, forHTTPHeaderField: "User-Agent")
-        req.setValue("https://www.xinpianchang.com/", forHTTPHeaderField: "Referer")
+        req.setValue(referer, forHTTPHeaderField: "Referer")
         session.dataTask(with: req) { data, resp, err in
             if let err { done(nil, err.localizedDescription); return }
             if let code = (resp as? HTTPURLResponse)?.statusCode, code >= 400 {
-                done(nil, "HTTP \(code)"); return
+                let stage = u.host == "app.xinpianchang.com" ? "作品页" : "媒体服务"
+                done(nil, "\(stage)返回 HTTP \(code)"); return
             }
             guard let data else { done(nil, "无响应数据"); return }
             done(data, nil)

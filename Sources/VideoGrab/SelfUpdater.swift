@@ -36,11 +36,12 @@ final class SelfUpdater: NSObject, URLSessionDownloadDelegate {
         let busy = task != nil || stagingDir != nil
         lock.unlock()
         guard !busy else { return }
-        guard UpdateChecker.isTrustedZipURL(zipURL) else {
+        guard UpdateChecker.isTrustedZipURL(zipURL),
+              UpdateChecker.numericVersion(zipURL.deletingLastPathComponent().lastPathComponent) == version else {
             onEvent(.failed("更新地址不受信任。"))
             return
         }
-        guard UpdateChecker.parseDigest(sha256) != nil else {
+        guard UpdateChecker.Manifest(version:version,asset:zipURL.lastPathComponent,sha256:sha256).isValid else {
             onEvent(.failed("更新包缺少有效校验和。"))
             return
         }
@@ -93,6 +94,10 @@ final class SelfUpdater: NSObject, URLSessionDownloadDelegate {
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                     didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
                     totalBytesExpectedToWrite: Int64) {
+        lock.lock()
+        let active = task === downloadTask && !cancelled
+        lock.unlock()
+        guard active else { return }
         if totalBytesExpectedToWrite > Self.maxZipBytes || totalBytesWritten > Self.maxZipBytes {
             cancel()
             post(.failed("更新包过大，已中止。"))
@@ -106,7 +111,7 @@ final class SelfUpdater: NSObject, URLSessionDownloadDelegate {
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                     didFinishDownloadingTo location: URL) {
         lock.lock()
-        let stop = cancelled
+        let stop = cancelled || task !== downloadTask
         let staging = stagingDir
         let wantHash = expectedSHA256
         let wantVersion = expectedVersion
@@ -142,6 +147,7 @@ final class SelfUpdater: NSObject, URLSessionDownloadDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let error else { return }
         lock.lock()
+        guard self.task === task else { lock.unlock(); return }
         let stop = cancelled
         lock.unlock()
         cleanupStaging()
@@ -154,39 +160,48 @@ final class SelfUpdater: NSObject, URLSessionDownloadDelegate {
 
     // MARK: - 校验与安装
 
+    func validatedApp(zip: URL, staging: URL, wantHash: String, wantVersion: String,
+                      bundleID: String, currentVersion: String) throws -> URL {
+        let hex = try Self.sha256Hex(of: zip)
+        guard hex == wantHash else { throw fail("更新包校验和不匹配，已拒绝安装") }
+
+        let payload = staging.appendingPathComponent("payload", isDirectory: true)
+        try FileManager.default.createDirectory(at: payload, withIntermediateDirectories: true)
+        let ditto = Process()
+        ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        ditto.arguments = ["-x", "-k", zip.path, payload.path]
+        try ditto.run()
+        ditto.waitUntilExit()
+        guard ditto.terminationStatus == 0 else { throw fail("更新包解压失败") }
+
+        let newApp = try locateApp(in: payload)
+        guard let bundle = Bundle(url: newApp),
+              bundle.bundleIdentifier == bundleID,
+              let exe = bundle.executableURL, FileManager.default.isExecutableFile(atPath: exe.path),
+              let newVersion = bundle.infoDictionary?["CFBundleShortVersionString"] as? String,
+              !newVersion.isEmpty else {
+            throw fail("更新包校验失败（缺少有效的 VideoGrab.app）")
+        }
+        guard UpdateChecker.compare(newVersion, currentVersion) == .orderedDescending else {
+            throw fail("服务器版本 (\(newVersion)) 不高于当前版本")
+        }
+        guard newVersion == wantVersion || UpdateChecker.compare(newVersion, wantVersion) == .orderedSame else {
+            throw fail("更新包版本 (\(newVersion)) 与发布版本不符")
+        }
+        return newApp
+    }
+
     private func install(zip: URL, staging: URL, wantHash: String, wantVersion: String) {
         lock.lock()
         let stop = cancelled
         lock.unlock()
         if stop { return }
 
-        let fm = FileManager.default
         do {
-            let hex = try sha256Hex(of: zip)
-            guard hex == wantHash else { throw fail("更新包校验和不匹配，已拒绝安装") }
-
-            let payload = staging.appendingPathComponent("payload", isDirectory: true)
-            try fm.createDirectory(at: payload, withIntermediateDirectories: true)
-            let ditto = Process()
-            ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-            ditto.arguments = ["-x", "-k", zip.path, payload.path]
-            try ditto.run()
-            ditto.waitUntilExit()
-            guard ditto.terminationStatus == 0 else { throw fail("更新包解压失败") }
-
-            let newApp = try locateApp(in: payload)
-            guard let bundle = Bundle(url: newApp),
-                  bundle.bundleIdentifier == Bundle.main.bundleIdentifier,
-                  let newVersion = bundle.infoDictionary?["CFBundleShortVersionString"] as? String,
-                  !newVersion.isEmpty else {
-                throw fail("更新包校验失败（缺少有效的 VideoGrab.app）")
-            }
-            guard UpdateChecker.compare(newVersion, UpdateChecker.currentVersion) == .orderedDescending else {
-                throw fail("服务器版本 (\(newVersion)) 不高于当前版本")
-            }
-            guard newVersion == wantVersion || UpdateChecker.compare(newVersion, wantVersion) == .orderedSame else {
-                throw fail("更新包版本 (\(newVersion)) 与发布版本不符")
-            }
+            guard let bundleID = Bundle.main.bundleIdentifier else { throw fail("当前应用标识无效") }
+            let newApp = try validatedApp(zip: zip, staging: staging, wantHash: wantHash,
+                                          wantVersion: wantVersion, bundleID: bundleID,
+                                          currentVersion: UpdateChecker.currentVersion)
 
             lock.lock()
             let stop2 = cancelled
@@ -198,14 +213,15 @@ final class SelfUpdater: NSObject, URLSessionDownloadDelegate {
             let xattr = Process()
             xattr.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
             xattr.arguments = ["-dr", "com.apple.quarantine", newApp.path]
-            try? xattr.run()
+            try xattr.run()
             xattr.waitUntilExit()
 
             let sign = Process()
             sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
             sign.arguments = ["--force", "--deep", "--sign", "-", newApp.path]
-            try? sign.run()
+            try sign.run()
             sign.waitUntilExit()
+            guard sign.terminationStatus == 0 else { throw fail("更新包签名失败，已保留原版本") }
 
             post(.installing)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
@@ -236,7 +252,7 @@ final class SelfUpdater: NSObject, URLSessionDownloadDelegate {
             }) else { throw fail("更新包内找不到 VideoGrab.app") }
             candidate = nested.lastPathComponent == "VideoGrab.app" ? nested : nested.appendingPathComponent("VideoGrab.app")
         }
-        let payloadStd = payload.standardizedFileURL.path
+        let payloadStd = payload.resolvingSymlinksInPath().standardizedFileURL.path
         let appStd = candidate.resolvingSymlinksInPath().standardizedFileURL.path
         guard appStd.hasPrefix(payloadStd + "/") else { throw fail("更新包路径异常，已拒绝安装") }
         var isDir: ObjCBool = false
@@ -263,13 +279,7 @@ final class SelfUpdater: NSObject, URLSessionDownloadDelegate {
         let baseName = current.deletingPathExtension().lastPathComponent
         let backup = dir.appendingPathComponent("\(baseName).old-\(UUID().uuidString).app")
         do {
-            try fm.moveItem(at: current, to: backup)
-            do {
-                try fm.moveItem(at: newApp, to: current)
-            } catch {
-                try? fm.moveItem(at: backup, to: current)
-                throw error
-            }
+            try Self.replace(current:current, newApp:newApp, backup:backup)
         } catch {
             cleanupStaging()
             reset()
@@ -279,7 +289,8 @@ final class SelfUpdater: NSObject, URLSessionDownloadDelegate {
 
         let open = Process()
         open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        open.arguments = [current.path]
+        // Launch a fresh process even though the previous instance still owns the same bundle URL.
+        open.arguments = ["-n", current.path]
         do {
             try open.run()
             open.waitUntilExit()
@@ -299,7 +310,17 @@ final class SelfUpdater: NSObject, URLSessionDownloadDelegate {
 
     // MARK: - 辅助
 
-    private func sha256Hex(of file: URL) throws -> String {
+    static func replace(current:URL, newApp:URL, backup:URL) throws {
+        let fm = FileManager.default
+        try fm.moveItem(at:current,to:backup)
+        do { try fm.moveItem(at:newApp,to:current) }
+        catch {
+            try fm.moveItem(at:backup,to:current)
+            throw error
+        }
+    }
+
+    static func sha256Hex(of file: URL) throws -> String {
         var hasher = SHA256()
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }

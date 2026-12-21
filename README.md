@@ -5,7 +5,7 @@
 <h1 align="center">VideoGrab</h1>
 
 <p align="center">
-  一个轻量的 macOS 菜单栏小工具：<strong>复制视频链接，打开即可下载到本地</strong>。
+  <strong>从屏幕顶部呼出，粘贴链接即可下载。</strong>
 </p>
 
 <p align="center">
@@ -20,21 +20,34 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshot.png" width="380" alt="VideoGrab 截图">
+  <a href="https://github.com/aright8-sys/VideoGrab/releases/latest/download/VideoGrab.dmg"><strong>下载 DMG</strong></a> ·
+  <a href="https://github.com/aright8-sys/VideoGrab/releases/latest/download/VideoGrab.zip">下载 ZIP</a> ·
+  <a href="https://github.com/aright8-sys/VideoGrab/releases/latest">更新说明</a>
 </p>
 
-它常驻菜单栏。复制视频链接，打开面板（会自动填入），选择画质，即可下载到本地。内置 yt-dlp + ffmpeg，自动处理国内/国外站点的网络分流。
+<p align="center">
+  <img src="docs/VideoGrab.png" width="600" alt="VideoGrab 悬浮下载面板">
+</p>
 
-- 🪶 **轻巧**：原生 Swift + SwiftUI，无第三方依赖
-- 🔗 **常见视频网站**：内置下载引擎；个别站点走专用解析。视频号能识别，但不支持下载
-- 🌐 **智能分流**：国内站强制直连，国外站自动探测本地 Clash 代理端口
-- 🍪 **登录态**：需要登录才能稳定下载的站点，自动读取本机 Chrome Cookie
-- 📋 **剪贴板自动收集**：常驻监听剪贴板——浏览器里每复制一条链接就自动加入下载列表（面板内可关闭）；也可从文本里整段复制多条，自动去重
-- 📚 **批量队列下载**：多条链接排队依次下载，进度显示「第 n/N 个」；单个失败不中断队列，全程只在结束时通知一次
-- 📊 **进度与通知**：实时进度条，完成后系统通知，点击打开保存目录
-- 🔍 **检查更新**：一键查询 GitHub Releases；有新版可在面板里直接安装并重启，也可打开网页下载
+## 快速上手
 
-> 📦 **直接下载**：前往 [Releases](https://github.com/aright8-sys/VideoGrab/releases/latest) 下载打包好的 `VideoGrab.zip`，或按下方说明自行构建。
+支持 **Apple Silicon · macOS 14 及以上**。打开 DMG，把 VideoGrab 拖到「应用程序」。本版使用本地签名，未经 Apple 公证。
+
+把鼠标移到屏幕顶部中央，或按 **⌃⌥D** 呼出面板。没有刘海的显示器会在顶部显示一个小浮条。粘贴链接，选好画质，点「下载」。
+
+点右上角的窗口图标可以管理批量任务和账号。关闭主窗口后仍可呼出面板。要退出，打开「设置 → 关于 → 退出 VideoGrab」。
+
+## 3.0.5 功能
+
+- **刘海面板** 粘贴链接后可继续追加，单条链接可选格式与分集。下载中可以暂停或取消。完成后点「打开」播放音视频，点文件夹图标在访达定位。叉号只收起提示，文件和历史都保留。
+- **下载** 支持批量任务。暂停或退出后，在「待继续」里恢复。单个任务失败可单独重试。服务器不支持 Range 时，直链从头下载。
+- **格式与选集** 可以按分辨率、帧率、编码和大小选择视频。图文和合集提供多选。
+- **导出选项** 可以选择字幕语言、封面、B 站弹幕和片段起止时间。精确剪辑会重新编码，片段和烧录版本另存。为保留 HDR 色彩，HDR 视频使用快速剪辑和外挂弹幕。
+- **磁力与种子** 可读取磁力链接、40 位哈希和本地种子文件。读取后先选文件，再开始下载。请保留原种子以便续传。
+- **历史记录** 可按网站筛选、搜索和定位本地文件。移除记录不会删除下载文件。
+- **账号** 在「设置 → 账号」中扫码、独立网页登录或导入 Netscape 格式的 cookies.txt。只保存所选网站的 Cookie。导入成功后可选择将原文件移到废纸篓。
+
+详见[组件和许可证](docs/components.md)及[验证记录](docs/verification.md)。
 
 ## 🆕 更新日志
 
@@ -95,7 +108,8 @@
 >
 > **数据流向**：
 > - **下载过程**：在本机调用 yt-dlp，视频文件保存到你指定的本地目录。
-> - **登录 Cookie**：仅在下载需要登录态的站点时，从本机 Chrome 浏览器读取登录 Cookie，不上传、不外发。
+> - **登录 Cookie**：仅向相应站点发送登录请求。登录信息、任务和历史记录在本机加密保存。Chrome 读取默认关闭。
+> - **BT** 直接连接 Tracker、网络节点与其他参与者，其他参与者可以看到你的网络地址。默认关闭文件上传。
 > - **内核更新**：「更新内核」会从 GitHub 拉取最新 yt-dlp（国外站点，走本地代理）。
 > - **检查更新**：向 GitHub API 查询最新版本号；若选择一键安装，会从 GitHub 下载 zip 并在本机替换 App。仅读取、不上传任何数据。
 >
@@ -110,8 +124,8 @@
 | 类型 | 走法 |
 | --- | --- |
 | 国内站 | 直连 |
-| 需登录的站 | 自动读取 Chrome Cookie |
-| 国外站 | 走本地 Clash 代理（7897/7890 等） |
+| 需登录的站 | 优先使用本地已保存的登录 |
+| 国外站 | 自动检测本地代理，找不到时尝试直连 |
 | Vimeo | 暂不支持（已移除；视频现受 DRM 加密保护） |
 | 视频号 | 识别标题，不提供下载 |
 
@@ -119,12 +133,12 @@ App 启动时会清理继承来的 `*_proxy` 环境变量，避免 GUI 与终端
 
 ### 下载内核
 
-首次构建时 `build-app.sh` 会下载 yt-dlp 和 ffmpeg 到 `Resources/bin/`，打包进 `.app`。
+首次构建会下载并校验 yt-dlp，从源码编译 FFmpeg，再将两者打包进应用。
 首次运行时复制到 `~/Library/Application Support/VideoGrab/bin/`（可写、可自更新）。
 
 ### 「更新内核」是什么？
 
-面板底部的「更新内核」指的就是升级下载引擎 **yt-dlp**。VideoGrab 本身只是图形外壳，真正解析网页、抓取视频流、合并音视频的工作全部交给内置的 yt-dlp（配合 ffmpeg）完成，所以它被称为「下载内核」。
+「设置 → 关于」里的「更新内核」指的就是升级下载引擎 **yt-dlp**。它负责网站解析和 HLS、DASH 分片下载。vg-engine 负责直链分段、部分 B 站音视频流和 BT，FFmpeg 负责合并和导出。
 
 各视频网站经常改版或调整反爬策略，旧版 yt-dlp 可能因此下载失败。**当某个链接突然下不动时，先点一次「更新内核」**：
 
@@ -135,9 +149,9 @@ App 启动时会清理继承来的 `*_proxy` 环境变量，避免 GUI 与终端
 
 ### 「检查更新」是什么？
 
-面板右下角的「检查更新」用于升级 VideoGrab 本体。它向 GitHub Releases 查询最新版本号，与本机版本做比较：
+「设置 → 关于」里的「检查更新」用于升级 VideoGrab 本体。它向 GitHub Releases 查询最新版本号，与本机版本做比较：
 
-- **有新版本**：面板里弹出横幅。若 Release 提供了 `VideoGrab.zip` 和 sha256，可点「立即更新」：下载后校验哈希与 Bundle，再替换并自动重启；也可点「网页下载」打开 Release 页。
+- **有新版本** 时会显示可用版本。若 Release 提供了 `VideoGrab.zip` 和 SHA-256 摘要，可点「安装并重新启动」，也可用「查看发布说明」打开 Release 页。
 - **已是最新**：短暂提示当前版本号；
 - 查询走 GitHub API（国外站点，自动走本地代理或直连）；匿名 API 限额每小时 60 次，手动点击完全够用。
 - 自动更新只接受本仓库、带具体 tag 的 GitHub 资产地址，并用 GitHub 提供的 digest 做 SHA-256 校验。无开发者证书，因此校验通过后才会清除隔离属性并做 ad-hoc 签名，以便新实例能被拉起。
@@ -145,47 +159,36 @@ App 启动时会清理继承来的 `*_proxy` 环境变量，避免 GUI 与终端
 
 ## 构建与运行
 
-需要 macOS 14+ 和 Swift 工具链（Xcode 或 Command Line Tools 即可，无需打开 Xcode）。
+需要 Apple Silicon Mac、Xcode 命令行工具、Python 3 和符合 `engine/go.mod` 要求的 Go。首次构建会在 `.build/oss/` 创建独立的 Python 环境并编译媒体组件。输出包含应用、ZIP、DMG、媒体组件源码包、SHA256SUMS 和 manifest.json。
 
 ```bash
-./build-app.sh            # 编译并打包成 VideoGrab.app
-open VideoGrab.app        # 运行
-cp -r VideoGrab.app /Applications/   # 安装（可选）
+./build-app.sh
+open dist/3.0.5/VideoGrab.app
 ```
 
-开发调试：
+### 使用限制
 
-```bash
-swift build               # 仅编译
-swift test                # 跑解析器测试
-```
-
-## 使用
-
-1. 启动后点击菜单栏的 ⬇️ 图标。
-2. 复制视频链接——一条或多条都行，也可以在文本文档里整段复制。链接会被自动收集进面板列表，无需手动粘贴。
-3. 选择画质，点击「开始下载」。多条链接时按钮会显示数量并排队依次下载，结束时只通知一次。
-4. **需要登录的内容**：若弹出「Chrome Safe Storage」钥匙串窗口，点「始终允许」+ 输入开机密码（只需一次）；请先在 Chrome 里登录对应网站。
-5. **YouTube 等国外站**：需先启动本地 Clash 等代理。
-6. **Vimeo**：暂不支持下载（视频现受 DRM 加密保护，已移除专用下载器）。
-7. **微信视频号**：暂不支持下载。
-8. **检查更新**：点面板右下角的「检查更新」查询新版本；有新版可一键安装。剪贴板自动收集可在链接列表工具条里关闭。
+本地签名包升级后，macOS 可能要求允许 VideoGrab 访问本机钥匙串。授权后可恢复队列和登录，拒绝后可以从下载页重试。部分站点需要登录、特定账号权益或可用代理。网页扫码可直接使用，电视端需自备获授权的应用密钥。网站可能拒绝内嵌浏览器，必要时可手动导入自己的 Cookie。字幕和封面依赖站点实际提供的资源。视频号仅识别标题，Vimeo 暂不支持。本版不含网盘、ED2K、Telegram、直播录制或评论导出。
 
 ## 目录结构
 
 ```
 Sources/VideoGrab/
-  VideoGrabApp.swift    App 入口 + MenuBarExtra
+  Auth/                登录和凭证管理
+  Core/                下载进程、任务、媒体和历史记录
+  UI/                  主窗口、设置、悬浮窗与种子文件列表
+  Resolve/             格式、图文、站点解析与嗅探
+  VideoGrabApp.swift    应用生命周期与全局快捷键
   AppState.swift        状态管理、剪贴板收集、批量队列调度
   Downloader.swift      yt-dlp 封装、代理分流、进度解析
   Sites.swift           站点识别与链接剪裁
-  PopoverView.swift     弹出面板 UI
   Notify.swift          下载完成系统通知
   UpdateChecker.swift   GitHub Releases 应用更新检查
   SelfUpdater.swift     下载 zip、校验哈希并替换重启
   PinterestResolver.swift  Pinterest 原生 / 嵌入视频判定
   WechatChannels.swift  视频号识别（不下）
   Xinpianchang.swift    新片场直链解析
+engine/                 Go 分段下载与 BT 引擎
 build-app.sh            打包脚本（下载内核 + 写入 LSUIElement）
 ```
 

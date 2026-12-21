@@ -1,25 +1,27 @@
 #!/bin/bash
-# 编译 VideoGrab，下载并打包 yt-dlp + ffmpeg 内核，组装成纯菜单栏 .app（LSUIElement）
+# 编译 VideoGrab，打包下载内核和支持刘海呼出的后台应用（LSUIElement）
 set -euo pipefail
 
 cd "$(dirname "$0")"
 
 APP_NAME="VideoGrab"
-APP_VERSION="2.5.1"   # 应用版本：同时写入 Info.plist 的两个版本字段；发版打 tag 时与此保持一致
+APP_VERSION="3.0.5"   # 应用版本：同时写入 Info.plist 的两个版本字段；发版打 tag 时与此保持一致
 CONFIG="release"
+export MACOSX_DEPLOYMENT_TARGET=14.0
 BUILD_DIR=".build/${CONFIG}"
-APP_BUNDLE="${APP_NAME}.app"
+OUTPUT_DIR="$PWD/dist/$APP_VERSION"
+mkdir -p "$OUTPUT_DIR"
+STAGING="$(mktemp -d "$OUTPUT_DIR/.stage.XXXXXX")"
+trap 'rm -rf "$STAGING"' EXIT
+APP_BUNDLE="$STAGING/$APP_NAME.app"
 BIN_DIR="Resources/bin"
 
 # 内核版本与 sha256 指纹锁定：保证每次构建拿到完全相同、未被篡改的二进制。
 # 升级时改版本号；指纹取 GitHub release 页 asset 的 digest 字段（或下载后 shasum -a 256 现算）。
 YTDLP_VERSION="2026.08.19"
 YTDLP_SHA256="0f192b7ec147ab6288885d6351d9ab67367640029b4377576ef46dd79cf7b202"
-FFMPEG_VERSION="b6.0"   # 单文件静态 ffmpeg（Apple Silicon），来自 ffmpeg-static 发布页
-FFMPEG_SHA256="a90e3db6a3fd35f6074b013f948b1aa45b31c6375489d39e572bea3f18336584"
 
 YTDLP_URL="https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/yt-dlp_macos"
-FFMPEG_URL="https://github.com/eugeneware/ffmpeg-static/releases/download/${FFMPEG_VERSION}/ffmpeg-darwin-arm64"
 
 echo "==> 准备下载内核到 ${BIN_DIR}"
 mkdir -p "${BIN_DIR}"
@@ -33,30 +35,50 @@ fetch_kernel() {
             return 0
         fi
         echo "    ${name} 已存在但指纹不符，重新下载…"
-        rm -f "${dest}"
+        echo "    保留旧文件直到新的校验通过"
     fi
     echo "    下载 ${name}…"
-    curl -fL --retry 3 -o "${dest}" "${url}"
+    local tmp="$STAGING/kernel-$name"
+    curl -fL --retry 3 -o "$tmp" "$url"
+    echo "$want  $tmp" | shasum -a 256 -c -
+    mv "$tmp" "$dest"
     echo "${want}  ${dest}" | shasum -a 256 -c -   # 指纹不符会非零退出，set -e 直接终止构建
     chmod +x "${dest}"
 }
 
 fetch_kernel "yt-dlp" "${YTDLP_URL}" "${YTDLP_SHA256}" "${BIN_DIR}/yt-dlp"
-fetch_kernel "ffmpeg" "${FFMPEG_URL}" "${FFMPEG_SHA256}" "${BIN_DIR}/ffmpeg"
+# Only reuse a local build if both its source list and the executable still match.
+MEDIA=".build/oss"
+if [ ! -f "$MEDIA/MediaSources.tar.gz" ] || [ ! -f "$MEDIA/licenses/yt-dlp/LICENSE" ] || \
+    ! shasum -a 256 -c "$MEDIA/build.sha256" >/dev/null 2>&1; then
+    scripts/build-media.sh
+fi
+config="$("$BIN_DIR/ffmpeg" -version)"
+if [[ "$config" == *--enable-nonfree* || "$config" != *--enable-libass* || "$config" != *--enable-libx264* ]]; then
+    echo "FFmpeg configuration is unsuitable for release." >&2
+    exit 1
+fi
+cp "$MEDIA/MediaSources.tar.gz" "$STAGING/"
 
 # 去除可能的隔离属性
 xattr -dr com.apple.quarantine "${BIN_DIR}" 2>/dev/null || true
 
 echo "==> 编译（${CONFIG}）"
-swift build -c "${CONFIG}"
+swift build -c "$CONFIG"
+# Include the deployment target in cgo's cache key as well as the final link.
+export CGO_CFLAGS="-O2 -g -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET"
+export CGO_CXXFLAGS="$CGO_CFLAGS"
+export CGO_LDFLAGS="-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET"
+(cd engine && go mod verify && go build -mod=readonly -trimpath -ldflags="-s -w" -o "../$BUILD_DIR/vg-engine" .)
 
 echo "==> 组装 ${APP_BUNDLE}"
-rm -rf "${APP_BUNDLE}"
+
 mkdir -p "${APP_BUNDLE}/Contents/MacOS"
 mkdir -p "${APP_BUNDLE}/Contents/Resources/bin"
 
 cp "${BUILD_DIR}/${APP_NAME}" "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
-cp "${BIN_DIR}/yt-dlp"  "${APP_BUNDLE}/Contents/Resources/bin/yt-dlp"
+cp "$BUILD_DIR/vg-engine" "$APP_BUNDLE/Contents/Resources/bin/vg-engine"
+cp "$BIN_DIR/yt-dlp"  "${APP_BUNDLE}/Contents/Resources/bin/yt-dlp"
 cp "${BIN_DIR}/ffmpeg"  "${APP_BUNDLE}/Contents/Resources/bin/ffmpeg"
 chmod +x "${APP_BUNDLE}/Contents/Resources/bin/"*
 
@@ -105,9 +127,44 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-echo "==> 本地签名（ad-hoc）"
-codesign --force --deep --sign - "${APP_BUNDLE}" 2>/dev/null || echo "   跳过签名（不影响本机运行）"
-
-echo "==> 完成：${PWD}/${APP_BUNDLE}"
-echo "   运行： open ${APP_BUNDLE}"
-echo "   安装： cp -r ${APP_BUNDLE} /Applications/"
+LICENSES="$APP_BUNDLE/Contents/Resources/Licenses"
+mkdir -p "$LICENSES"
+cp LICENSE "$LICENSES/VideoGrab.txt"
+cp docs/components.md "$LICENSES/"
+cp -R "$MEDIA/licenses/." "$LICENSES/"
+cp docs/yt-dlp-THIRD_PARTY_LICENSES.txt "$LICENSES/yt-dlp/THIRD_PARTY_LICENSES.txt"
+(cd engine && go list -m -f '{{if not .Main}}{{.Path}} {{.Version}}{{end}}' all) > "$LICENSES/go-modules.txt"
+(cd engine && go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}}|{{.Dir}}{{end}}{{end}}' . | sort -u) |
+while IFS='|' read -r dependency dir; do
+    [ -n "$dir" ] || continue
+    for file in "$dir"/LICENSE* "$dir"/COPYING* "$dir"/NOTICE*; do
+        if [ -f "$file" ]; then
+            dest="$LICENSES/go/$dependency"
+            mkdir -p "$dest"
+            cp "$file" "$dest/"
+        fi
+    done
+done
+echo "==> 本地签名和校验"
+for bin in "$APP_BUNDLE"/Contents/Resources/bin/*; do
+    otool -arch arm64 -l "$bin" | awk '/cmd LC_BUILD_VERSION/ { build=1 }
+        build && /minos/ { found=1; if ($2+0 > 14) exit 1 }
+        END { if (!found) exit 1 }' || { echo "Check macOS deployment target for $bin" >&2; exit 1; }
+    if ! codesign --verify "$bin" 2>/dev/null; then codesign --force --sign - "$bin"; fi
+done
+codesign --force --sign - "$APP_BUNDLE"
+codesign --verify --deep --strict "$APP_BUNDLE"
+ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$STAGING/VideoGrab.zip"
+mkdir "$STAGING/image"
+ditto "$APP_BUNDLE" "$STAGING/image/VideoGrab.app"
+ln -s /Applications "$STAGING/image/Applications"
+hdiutil create -quiet -volname "VideoGrab" -srcfolder "$STAGING/image" -format UDZO "$STAGING/VideoGrab.dmg"
+(cd "$STAGING" && shasum -a 256 VideoGrab.zip VideoGrab.dmg MediaSources.tar.gz > SHA256SUMS && shasum -a 256 -c SHA256SUMS)
+HASH="$(awk 'NR==1{print $1}' "$STAGING/SHA256SUMS")"
+printf '{"version":"%s","asset":"VideoGrab.zip","sha256":"%s"}\n' "$APP_VERSION" "$HASH" > "$STAGING/manifest.json"
+if [ -e "$OUTPUT_DIR/VideoGrab.app" ]; then
+    mv "$OUTPUT_DIR/VideoGrab.app" "$STAGING/previous.app"
+fi
+mv "$APP_BUNDLE" "$OUTPUT_DIR/"
+mv "$STAGING"/{VideoGrab.zip,VideoGrab.dmg,manifest.json,SHA256SUMS,MediaSources.tar.gz} "$OUTPUT_DIR/"
+echo "==> 完成 $OUTPUT_DIR"

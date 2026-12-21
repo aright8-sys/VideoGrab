@@ -9,7 +9,10 @@ enum UpdateChecker {
         let notes: String       // 发布说明（Markdown 原文）
         let zipURL: URL?        // 受信任的 zip 直链；校验失败则为 nil
         let sha256: String?     // 小写 hex；GitHub 未提供则为 nil，此时只允许网页下载
-        var canAutoUpdate: Bool { zipURL != nil && sha256 != nil }
+        var canAutoUpdate: Bool {
+            guard let zipURL, let sha256 else { return false }
+            return Manifest(version: version, asset: zipURL.lastPathComponent, sha256: sha256).isValid
+        }
     }
 
     enum CheckResult {
@@ -54,16 +57,16 @@ enum UpdateChecker {
     /// 解析 GitHub /releases/latest JSON。测试可直接喂字典。
     static func parse(_ obj: [String: Any], current: String) -> CheckResult {
         guard let tag = obj["tag_name"] as? String else { return .failure("响应格式异常。") }
-        let version = String(tag.drop(while: { $0 == "v" || $0 == "V" }))
+        guard let version = numericVersion(tag) else { return .failure("版本标签无效。") }
         guard compare(version, current) == .orderedDescending else { return .upToDate }
-        let page = URL(string: obj["html_url"] as? String ?? "https://github.com/\(repo)/releases/latest")!
+        let page = URL(string:"https://github.com/\(repo)/releases/tag/\(tag)")!
         let notes = obj["body"] as? String ?? ""
         var zipURL: URL?
         var sha256: String?
         if let assets = obj["assets"] as? [[String: Any]],
            let asset = assets.first(where: { ($0["name"] as? String) == zipName }) {
             if let raw = asset["browser_download_url"] as? String,
-               let url = URL(string: raw), isTrustedZipURL(url) {
+               let url = URL(string: raw), isTrustedZipURL(url), url.deletingLastPathComponent().lastPathComponent == tag {
                 zipURL = url
             }
             sha256 = parseDigest(asset["digest"] as? String)
@@ -71,10 +74,25 @@ enum UpdateChecker {
         return .available(Release(version: version, pageURL: page, notes: notes, zipURL: zipURL, sha256: sha256))
     }
 
+    static func numericVersion(_ tag:String) -> String? {
+        guard tag.range(of:#"^[vV]?[0-9]+(?:\.[0-9]+){1,3}$"#,options:.regularExpression) != nil else { return nil }
+        return String(tag.drop(while: { $0 == "v" || $0 == "V" }))
+    }
+
+    struct Manifest: Codable {
+        let version: String
+        let asset: String
+        let sha256: String
+        var isValid: Bool {
+            UpdateChecker.numericVersion(version) == version &&
+            asset == UpdateChecker.zipName && UpdateChecker.parseDigest(sha256) == sha256
+        }
+    }
+
     /// 只接受本仓库、带 tag 的 https GitHub 资产地址，拒绝 latest 浮动链接和环境变量注入。
     static func isTrustedZipURL(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "https" else { return false }
-        guard url.host?.lowercased() == "github.com" else { return false }
+        guard url.host?.lowercased() == "github.com",url.user == nil,url.password == nil,url.port == nil,url.query == nil,url.fragment == nil else { return false }
         let parts = url.path.split(separator: "/").map(String.init)
         // /aright8-sys/VideoGrab/releases/download/<tag>/VideoGrab.zip
         guard parts.count == 6,
@@ -83,13 +101,13 @@ enum UpdateChecker {
               parts[2] == "releases",
               parts[3] == "download",
               parts[5] == zipName else { return false }
-        return !parts[4].isEmpty && parts[4] != "latest"
+        return numericVersion(parts[4]) != nil && url.absoluteString == "https://github.com/\(repo)/releases/download/\(parts[4])/\(zipName)"
     }
 
     /// 接受 `sha256:<hex>` 或裸 64 位 hex。
     static func parseDigest(_ raw: String?) -> String? {
         guard var s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
-        if let r = s.range(of: "sha256:", options: .caseInsensitive) {
+        if let r = s.range(of: "sha256:", options: [.caseInsensitive,.anchored]) {
             s = String(s[r.upperBound...])
         }
         s = s.lowercased()

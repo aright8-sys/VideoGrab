@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+      - "codex/**"
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+
+      - name: Show Swift version
+        run: swift --version
+
+      - name: Build release
+        run: swift build -c release
+
+      - name: Run Swift tests
+        run: swift test
+
+      - name: Check shell scripts syntax
+        run: for f in build-app.sh scripts/*.sh; do bash -n "$f"; done
+
+      - name: Check Go engine (if present)
+        run: |
+          if [ -d engine ]; then
+            cd engine
+            go test ./...
+            go build -o ../.build/vg-engine .
+            python3 ../scripts/test-engine.py ../.build/vg-engine
+            go vet ./...
+            test -z "$(gofmt -l .)"
+          else
+            echo "engine/ not yet initialized, skipping Go checks."
+          fi

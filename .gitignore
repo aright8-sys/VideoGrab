@@ -16,3 +16,10 @@ Resources/bin/
 
 # 临时工具环境
 .venv-redact/
+
+# 本地端到端巡检样例（含测试链接）
+samples/
+
+# 本地构建与更新清单
+dist/
+*.dmg

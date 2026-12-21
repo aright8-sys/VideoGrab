@@ -1,7 +1,7 @@
 import Foundation
 
 enum Sites {
-    static let cnHosts = ["bilibili.com", "b23.tv", "xinpianchang.com",
+    static let cnHosts = ["douyin.com","kuaishou.com","bilivideo.com","bilivideo.cn","bilibili.com", "b23.tv", "xinpianchang.com",
                           "xiaohongshu.com", "xhslink.com", "xhs.cn",
                           "weixin.qq.com", "channels.weixin.qq.com"]
     static let bilibiliHosts = ["bilibili.com", "b23.tv"]
@@ -10,6 +10,7 @@ enum Sites {
     static let pinterestHosts = ["pinterest.com", "pin.it"]
     static let vimeoHosts = ["vimeo.com"]
     static let wechatChannelsHosts = ["weixin.qq.com", "channels.weixin.qq.com"]
+    static let xinpianchangHosts = ["xinpianchang.com"]
 
     // 剪贴板取链接的正则：只收 RFC 3986 的合法 URL 字符（ASCII）。
     // 不能用「只排除空白」的宽匹配——聊天软件里「链接后紧跟中文、中间无空格」
@@ -18,7 +19,7 @@ enum Sites {
 
     // 域名后缀匹配：host 等于该域名或为其子域名才命中。
     // 不能用 contains——「bilibili.com.evil.com」这类假域名也会包含真域名而被误判。
-    private static func matches(_ host: String, _ domains: [String]) -> Bool {
+    static func matches(_ host: String, _ domains: [String]) -> Bool {
         let h = host.lowercased()
         return domains.contains { h == $0 || h.hasSuffix(".\($0)") }
     }
@@ -38,6 +39,8 @@ enum Sites {
     static func isYouTube(_ host: String) -> Bool { matches(host, ["youtube.com", "youtu.be"]) }
 
     static func isWechatChannels(_ host: String) -> Bool { matches(host, wechatChannelsHosts) }
+
+    static func isXinpianchang(_ host: String) -> Bool { matches(host, xinpianchangHosts) }
 
     // 需要读取浏览器 Cookie 才能稳定下载的站点（登录态/风控）
     static func needsCookies(_ host: String) -> Bool {
@@ -69,5 +72,26 @@ enum Sites {
     // 剪贴板取第一个 http(s) 链接——不再按站点白名单过滤，任何网址都自动预填。
     static func firstURL(in text: String) -> String? {
         allURLs(in: text).first
+    }
+}
+
+enum ProxyChoice: String, CaseIterable, Identifiable {
+    case auto = "自动", direct = "直连", manual = "指定代理"
+    var id: String { rawValue }
+    static func override(for host:String, defaults: UserDefaults = .standard) -> String? {
+        if ["localhost","127.0.0.1","::1"].contains(host) { return "" }
+        let mode = ProxyChoice(rawValue:defaults.string(forKey:"VideoGrab.proxyMode") ?? "") ?? .auto
+        switch mode {
+        case .auto: return nil
+        case .direct: return ""
+        case .manual:
+            let raw = defaults.string(forKey:"VideoGrab.proxyURL") ?? "http://127.0.0.1:7897"
+            return valid(raw) ? raw : "http://127.0.0.1:0"
+        }
+    }
+    static func valid(_ value:String) -> Bool {
+        guard let u = URLComponents(string:value),let host = u.host,!host.isEmpty,let port = u.port,
+            (1...65535).contains(port),u.user == nil,u.password == nil,u.query == nil,u.fragment == nil,u.path.isEmpty else { return false }
+        return u.scheme == "http" || u.scheme == "https"
     }
 }

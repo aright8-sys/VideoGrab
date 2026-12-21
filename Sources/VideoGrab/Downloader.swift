@@ -1,7 +1,7 @@
 import Foundation
 import Darwin
 
-enum Quality: String, CaseIterable, Identifiable {
+enum Quality: String, Codable, CaseIterable, Identifiable, Sendable {
     case best = "最高画质"
     case p1080 = "1080p"
     case p720 = "720p"
@@ -51,12 +51,18 @@ enum DownloadResult {
 
 @MainActor
 final class Downloader {
+    let engine = EngineClient()
+    var media = MediaOptions()
+    var copyTag: String?
+    var mediaTool: String? { ffmpegDir().map { $0 + "/ffmpeg" } }
     private var process: Process?
     private var directDownloader: DirectDownloader?
     private let appSupportBin: URL = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         return base.appendingPathComponent("VideoGrab/bin", isDirectory: true)
     }()
+
+    var managedBinDir: URL { appSupportBin }
 
     // MARK: - 二进制路径解析
 
@@ -84,7 +90,7 @@ final class Downloader {
     // MARK: - 代理路由（关键）
     //
     // 国内站点（B站/新片场）必须直连——走 Clash 代理会被截断连接；
-    // 国外站点（YouTube 等）必须走本地代理——直连会超时。
+    // 其他站点优先使用本地代理，没有可用代理时直连。
     // GUI App 不继承 shell 的 *_proxy 环境变量，所以这里自动探测本地代理端口。
 
     // 探测常见的本地代理端口（Clash/mihomo 默认 7897/7890 等）。
@@ -117,10 +123,13 @@ final class Downloader {
             kCFNetworkProxiesHTTPEnable as String: 1,
             kCFNetworkProxiesHTTPProxy as String: "127.0.0.1",
             kCFNetworkProxiesHTTPPort as String: port,
+            kCFNetworkProxiesHTTPSEnable as String: 1,
+            kCFNetworkProxiesHTTPSProxy as String: "127.0.0.1",
+            kCFNetworkProxiesHTTPSPort as String: port,
         ]
         let s = URLSession(configuration: cfg)
         s.dataTask(with: req) { _, resp, err in
-            done(err == nil && resp is HTTPURLResponse)
+            done(err == nil && (resp as? HTTPURLResponse)?.statusCode == 204)
             s.finishTasksAndInvalidate()
         }.resume()
     }
@@ -143,9 +152,21 @@ final class Downloader {
 
     // 按目标主机决定 --proxy 参数（异步：探测代理要发真实请求验证）
     private nonisolated func proxyArgs(forHost host: String, _ done: @escaping ([String]?) -> Void) {
+        if let selected = ProxyChoice.override(for:host) { done(["--proxy",selected]); return }
         if Sites.isCNHost(host) { done(["--proxy", ""]); return }   // 国内站直连
         detectLocalProxy { p in
-            done(p.map { ["--proxy", $0] })                        // 走本地代理；探测不到给 nil
+            done(["--proxy",p ?? ""])
+        }
+    }
+
+    /// 解析当前主机应使用的代理地址（国内站或无法探测时返回 nil）。
+    func resolveProxyURL(forHost host: String) async -> String? {
+        if let selected = ProxyChoice.override(for:host) { return selected.isEmpty ? nil : selected }
+        if Sites.isCNHost(host) { return nil }
+        return await withCheckedContinuation { continuation in
+            detectLocalProxy { proxy in
+                continuation.resume(returning: proxy)
+            }
         }
     }
 
@@ -158,25 +179,22 @@ final class Downloader {
             env[k] = nil
         }
         // yt-dlp 解 YouTube nsig 挑战需要 JS 运行时(deno)；Finder 启动的 GUI 不继承 homebrew PATH，手动补上，否则 YouTube 报「This video is not available」
-        var paths: [String] = []
-        if let ff = ffmpegDir() { paths.append(ff) }
+        var paths: [String] = [appSupportBin.path]
+        if let ff = ffmpegDir(), ff != appSupportBin.path { paths.append(ff) }
         paths += ["/opt/homebrew/bin", "/usr/local/bin", NSHomeDirectory() + "/.deno/bin"]
         paths.append(env["PATH"] ?? "/usr/bin:/bin")
         env["PATH"] = paths.joined(separator: ":")
         return env
     }
 
-    // 在 App 启动时预热 Chrome 钥匙串授权，弹一次「始终允许」即可，之后下 B站静默读 Cookie
-    func prewarmCookieAccess() {
-        DispatchQueue.global().async {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/bin/security")
-            p.arguments = ["find-generic-password", "-s", "Chrome Safe Storage", "-w"]
-            p.standardOutput = FileHandle.nullDevice
-            p.standardError = FileHandle.nullDevice
-            try? p.run()
-            p.waitUntilExit()
+    private func credentials(host: String) throws -> (args:[String], record:LoginRecord?) {
+        if let record = try LoginSite.site(for:host)?.read() {
+            return (["--cookies","/dev/fd/0"],record)
         }
+        if Sites.needsCookies(host) && UserDefaults.standard.bool(forKey:"VideoGrab.chromeFallback") {
+            return (["--cookies-from-browser","chrome"],nil)
+        }
+        return ([],nil)
     }
 
     // 首次运行把打包的 yt-dlp + ffmpeg 拷到 App Support（可写、可自更新）
@@ -205,6 +223,9 @@ final class Downloader {
     // MARK: - 下载
 
     func download(url: String, quality: Quality, saveDir: URL,
+                  codecPreference: CodecPreference = .compatible,
+                  selectedFormat: MediaFormat? = nil,
+                  extraHeaders: [String: String] = [:],
                   onProgress: @escaping (Double?, String?) -> Void,
                   onFinish: @escaping (DownloadResult) -> Void) {
         guard let ytDlp = ytDlpPath() else {
@@ -218,22 +239,56 @@ final class Downloader {
 
         let normalized = url.trimmingCharacters(in: .whitespacesAndNewlines)
         let host = URL(string: normalized)?.host ?? ""
-        var args = quality.formatArgs
-        // B站/小红书/Instagram 需要登录态才能过风控/拿高清，自动读 Chrome Cookie
-        if Sites.needsCookies(host) {
-            args += ["--cookies-from-browser", "chrome"]
+        var args = MediaFormatParser.ytDlpFormatArgs(
+            quality: quality,
+            codecPreference: codecPreference,
+            selectedFormat: selectedFormat
+        )
+        var auth: (args:[String], record:LoginRecord?)
+        do { auth = try credentials(host:host) }
+        catch { onFinish(.failure("无法读取登录信息，请前往设置重新登录。")); return }
+        if let raw = extraHeaders["Cookie"], !host.isEmpty, auth.record == nil {
+            let pairs = raw.split(separator:";").compactMap { item -> String? in
+                let pair = item.trimmingCharacters(in:.whitespaces).split(separator:"=",maxSplits:1)
+                guard pair.count == 2, !item.contains(where:{ $0.isNewline || $0 == "\t" }) else { return nil }
+                return "\(host)\tFALSE\t/\tTRUE\t0\t\(pair[0])\t\(pair[1])"
+            }
+            if !pairs.isEmpty {
+                auth = (["--cookies","/dev/fd/0"],LoginRecord(text:"# Netscape HTTP Cookie File\n"+pairs.joined(separator:"\n")+"\n"))
+            }
         }
-        args += ["--newline", "--no-playlist",
+        args += ["--ignore-config"] + auth.args
+        for key in extraHeaders.keys.sorted() where key.lowercased() != "cookie" {
+            if let value = extraHeaders[key], !value.isEmpty {
+                args += ["--add-header", "\(key):\(value)"]
+            }
+        }
+        var outputTpl = MediaFormatParser.outputTemplate(
+            saveDir: saveDir,
+            quality: quality,
+            selectedFormat: selectedFormat
+        )
+        if let copyTag {
+            outputTpl = outputTpl.replacingOccurrences(of:".%(ext)s",with:" [副本-\(copyTag)].%(ext)s")
+        }
+        if quality != .audio { args += media.arguments }
+        args += ["--newline", "--no-playlist", "--continue", "-N", "8", "--abort-on-unavailable-fragments",
+                 "--progress-delta", "0.2", "--no-simulate", "--progress", "--print", "after_move:VG_FILE:%(filepath)s",
                  "--socket-timeout", "30", "--retries", "5", "--fragment-retries", "5",
-                 "-o", saveDir.appendingPathComponent("%(title)s.%(ext)s").path,
+                 "-o", outputTpl,
                  "--ffmpeg-location", ffmpeg]
 
+        if quality != .audio && selectedFormat?.isAudioOnly != true {
+            args += ["--remux-video", "mp4"]
+        }
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: ytDlp)
         proc.environment = cleanedEnv()
+        do { if let record = auth.record { proc.standardInput = try record.descriptor() } }
+        catch { onFinish(.failure("读取登录状态失败。")); return }
         process = proc
 
-        proxyArgs(forHost: host) { [args] proxy in
+        proxyArgs(forHost: host) { [args, auth] proxy in
             Task { @MainActor in
                 guard self.process === proc else { return }
                 guard let proxy else {
@@ -242,14 +297,57 @@ final class Downloader {
                     return
                 }
 
+                if Sites.isBilibili(host), quality != .audio, selectedFormat?.isAudioOnly != true,
+                   EngineClient.binary != nil, self.copyTag == nil, self.media.arguments.isEmpty, proxy.last == "", let page = URL(string: normalized) {
+                    let probe = Process()
+                    probe.executableURL = proc.executableURL
+                    probe.environment = proc.environment
+                    probe.standardInput = try? auth.record?.descriptor()
+                    probe.arguments = Array(args.prefix(while: { $0 != "--newline" })) + proxy + ["--no-playlist","--socket-timeout","20","--dump-single-json","--",normalized]
+                    let raw = await self.readPlan(probe)
+                    guard self.process === proc else { return }
+                    let html = await StreamPlan.playerInfo(page:page,login:auth.record)
+                    guard self.process === proc else { return }
+                    if let plan = StreamPlan(info: raw, directory: saveDir, tag: selectedFormat?.id ?? quality.shortLabel, page: html) {
+                        self.process = nil
+                        self.startTracks(plan, in: saveDir, ffmpeg: ffmpeg + "/ffmpeg", onProgress: onProgress, onFinish: onFinish)
+                        return
+                    }
+                }
                 proc.arguments = args + proxy + ["--", normalized]
-                self.runDownload(proc, retryOnForbidden: Sites.isYouTube(host),
+                self.runDownload(proc, retryOnForbidden: Sites.isYouTube(host), allowAlternateStream: selectedFormat == nil && quality != .audio,
                                  onProgress: onProgress, onFinish: onFinish)
             }
         }
     }
 
-    func runDownload(_ proc: Process, retryOnForbidden: Bool,
+    private var planProbe: Process?
+    private func readPlan(_ p: Process) async -> Data {
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return Data() }
+        planProbe = p
+        defer { if planProbe === p { planProbe = nil } }
+        return await Task.detached {
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            return p.terminationStatus == 0 ? data : Data()
+        }.value
+    }
+
+    nonisolated static func canRetryTransfer(_ text: String) -> Bool {
+        ["HTTP Error 403", "UNEXPECTED_EOF_WHILE_READING", "Connection reset by peer",
+         "Remote end closed connection", "timed out"].contains { text.contains($0) }
+    }
+
+    // Only automatic presets may reselect a stream. Keep the user's resolution cap.
+    nonisolated static func httpsFallback(_ original: String) -> String {
+        let cap = original.firstMatch(of: #/\[height<=\d+\]/#).map { String($0.0) } ?? ""
+        return "b\(cap)[protocol=https]/bv\(cap)[protocol=https]+ba[protocol=https]/" + original
+    }
+
+    func runDownload(_ proc: Process, retryOnForbidden: Bool, allowAlternateStream: Bool = false,
                      onProgress: @escaping (Double?, String?) -> Void,
                      onFinish: @escaping (DownloadResult) -> Void) {
         let pipe = Pipe()
@@ -276,13 +374,19 @@ final class Downloader {
                 guard !trimmed.isEmpty else { return }
                 tail.append(trimmed)
                 if tail.count > 20 { tail.removeFirst() }
-                if trimmed.hasPrefix("ERROR") { lastError = trimmed }
+                if trimmed.hasPrefix("ERROR") || trimmed.contains("Got error:") || trimmed.contains("Giving up after") {
+                    lastError = trimmed
+                }
+                if trimmed.hasPrefix("VG_FILE:") {
+                    finalName = (String(trimmed.dropFirst(8)) as NSString).lastPathComponent
+                    return
+                }
                 if let name = Self.parseDestination(trimmed) { finalName = name }
 
                 if let pct = Self.parsePercent(trimmed) {
-                    onProgress(pct, trimmed)
+                    onProgress(pct, Privacy.clean(trimmed))
                 } else if trimmed.hasPrefix("[") || trimmed.hasPrefix("ERROR") {
-                    onProgress(nil, trimmed)
+                    onProgress(nil, Privacy.clean(trimmed))
                 }
             }
 
@@ -306,40 +410,149 @@ final class Downloader {
                 self.process = nil
                 if proc.terminationStatus == 0 {
                     onFinish(.success(finalName.isEmpty ? "下载完成" : finalName))
-                } else if retryOnForbidden && lastError.hasPrefix("ERROR: unable to download video data: HTTP Error 403:") {
-                    // yt-dlp 的 HTTP 重试不处理 403，重新解析原链接以获取新的媒体地址。
+                } else if retryOnForbidden && Self.canRetryTransfer(lastError) {
                     let retry = Process()
                     retry.executableURL = proc.executableURL
-                    retry.arguments = proc.arguments
+                    var args = proc.arguments ?? []
+                    if allowAlternateStream, let index = args.firstIndex(of:"-f"), index + 1 < args.count {
+                        let original = args[index + 1]
+                        args[index + 1] = Self.httpsFallback(original)
+                    }
+                    retry.arguments = args
                     retry.environment = proc.environment
-                    onProgress(-1, "媒体请求被拒绝，正在重新解析链接并重试…")
+                    if let input = proc.standardInput as? FileHandle {
+                        try? input.seek(toOffset:0)
+                        retry.standardInput = input
+                    }
+                    onProgress(-1, allowAlternateStream ? "连接中断，正在重试，画质可能降低…" : "连接中断，正在按原格式重试…")
                     self.runDownload(retry, retryOnForbidden: false, onProgress: onProgress, onFinish: onFinish)
                 } else if !lastError.isEmpty {
-                    onFinish(.failure(lastError))
+                    onFinish(.failure(Privacy.clean(lastError)))
                 } else {
                     let msg = tail.suffix(6).joined(separator: "\n")
-                    onFinish(.failure(msg.isEmpty ? "下载失败（退出码 \(proc.terminationStatus)）" : msg))
+                    onFinish(.failure(msg.isEmpty ? "下载失败（退出码 \(proc.terminationStatus)）" : Privacy.clean(msg)))
                 }
             }
         }
     }
 
-    // 直链下载（新片场等预签名 URL，不能过 yt-dlp）：用 URLSession 按字节原样请求
+    // 探测真实格式列表或合集分集信息（--dump-single-json）
+    func probe(url: String, flatPlaylist: Bool) async throws -> MediaProbeResult {
+        guard let ytDlp = ytDlpPath() else {
+            throw NSError(domain: "VideoGrab", code: 1, userInfo: [NSLocalizedDescriptionKey: "找不到 yt-dlp，请重新构建 App。"])
+        }
+        let normalized = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsedURL = URL(string: normalized)
+        let host = parsedURL?.host ?? ""
+
+        let proxy: [String]? = await withCheckedContinuation { continuation in
+            proxyArgs(forHost: host) { p in
+                continuation.resume(returning: p)
+            }
+        }
+        guard let proxy else {
+            throw NSError(domain: "VideoGrab", code: 2, userInfo: [NSLocalizedDescriptionKey: "YouTube 等国外站点需要本地代理（Clash 等）。请先启动代理，或确认端口为 7897/7890。"])
+        }
+
+        var args = ["--dump-single-json", "--no-warnings", "--socket-timeout", "25"]
+        args.append(flatPlaylist ? "--flat-playlist" : "--no-playlist")
+        let auth = try credentials(host:host)
+        args += ["--ignore-config"] + auth.args
+        let input = try auth.record?.descriptor()
+        args += proxy
+        args += ["--", normalized]
+
+        let env = cleanedEnv()
+        return try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global().async {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: ytDlp)
+                proc.arguments = args
+                proc.standardInput = input
+                proc.environment = env
+                let outPipe = Pipe()
+                let errPipe = Pipe()
+                proc.standardOutput = outPipe
+                proc.standardError = errPipe
+
+                do {
+                    try proc.run()
+                } catch {
+                    continuation.resume(throwing: error)
+                    return
+                }
+
+                // Drain stderr alongside stdout so a noisy extractor cannot fill its pipe and hang.
+                let errorReader = Task.detached { errPipe.fileHandleForReading.readDataToEndOfFile() }
+                let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+                proc.waitUntilExit()
+                Task {
+                    let errData = await errorReader.value
+
+                    if proc.terminationStatus == 0,
+                       let parsed = MediaFormatParser.parseProbeJSON(outData, fallbackBaseURL: parsedURL) {
+                        continuation.resume(returning: parsed)
+                    } else {
+                        let errStr = String(data: errData, encoding: .utf8)?
+                            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        let msg = errStr.isEmpty ? "解析格式失败（退出码 \(proc.terminationStatus)）" : errStr
+                        continuation.resume(throwing: NSError(domain: "VideoGrab", code: Int(proc.terminationStatus), userInfo: [NSLocalizedDescriptionKey: Privacy.clean(msg)]))
+                    }
+                }
+            }
+        }
+    }
+
+    // 直链下载（新片场等预签名 URL 或嗅探到的直链）：用 URLSession 按字节原样请求
     func downloadDirect(mp4: String, title: String, quality: Quality, saveDir: URL,
+                        selectedFormat: MediaFormat? = nil,
+                        referer: String? = "https://www.xinpianchang.com/",
+                        headers: [String: String] = [:],
+                        forceDirectConnection: Bool = true,
+                        proxyURL: String? = nil,
                         onProgress: @escaping (Double?, String?) -> Void,
                         onFinish: @escaping (DownloadResult) -> Void) {
-        let ext = quality == .audio ? "mp3" : "mp4"
-        let dest = saveDir.appendingPathComponent(sanitizeFilename(title) + "." + ext)
+        let ext: String
+        if quality == .audio {
+            ext = "mp3"
+        } else {
+            let pathExt = URL(string: mp4)?.pathExtension.lowercased() ?? ""
+            ext = ["mp4", "webm", "m4v", "mov"].contains(pathExt) ? pathExt : "mp4"
+        }
+        let qualityTag = MediaFormatParser.directQualityTag(quality: quality, selectedFormat: selectedFormat)
+        let stem = "\(sanitizeFilename(title)) [\(sanitizeFilename(qualityTag))]"
+        var dest = saveDir.appendingPathComponent("\(stem).\(ext)")
+        var suffix = 1
+        while FileManager.default.fileExists(atPath:dest.path) {
+            suffix += 1
+            dest = saveDir.appendingPathComponent("\(stem) (\(suffix)).\(ext)")
+        }
         let ffmpeg: String? = quality == .audio ? ffmpegDir().map { $0 + "/ffmpeg" } : nil
         if quality == .audio && ffmpeg == nil {
             onFinish(.failure("找不到 ffmpeg，无法提取音频。")); return
         }
-        let dd = DirectDownloader(referer: "https://www.xinpianchang.com/", dest: dest, audioFFmpeg: ffmpeg)
+        if EngineClient.binary != nil {
+            var h = headers
+            if let referer { h["Referer"] = referer }
+            if h["User-Agent"] == nil { h["User-Agent"] = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36" }
+            let request = EngineRequest(URL: mp4, Destination: dest.path, Proxy: forceDirectConnection ? "" : (proxyURL ?? ""),
+                                        Headers: h, FFmpeg: ffmpeg ?? "", Audio: quality == .audio)
+            engine.start(request, progress: onProgress, finish: onFinish)
+            return
+        }
+        let dd = DirectDownloader(referer: referer,
+                                  headers: headers,
+                                  dest: dest,
+                                  audioFFmpeg: ffmpeg,
+                                  forceDirectConnection: forceDirectConnection,
+                                  proxyURL: proxyURL)
         self.directDownloader = dd
         dd.start(url: mp4, onProgress: onProgress, onFinish: onFinish)
     }
 
     func cancel() {
+        if planProbe?.isRunning == true { planProbe?.terminate() }
+        engine.cancel()
         if let process, process.isRunning { process.terminate() }
         process = nil
         directDownloader?.cancel()
@@ -396,7 +609,9 @@ final class Downloader {
         let bad = CharacterSet(charactersIn: "/\\:*?\"<>|\n\r")
         let cleaned = s.components(separatedBy: bad).joined(separator: "_")
             .trimmingCharacters(in: .whitespaces)
-        return cleaned.isEmpty ? "video" : String(cleaned.prefix(120))
+        var result = String(cleaned.prefix(120))
+        while result.utf8.count > 172 { result.removeLast() }
+        return result.isEmpty ? "video" : result
     }
 
     // MARK: - 解析
@@ -424,5 +639,21 @@ final class Downloader {
             }
         }
         return nil
+    }
+
+    nonisolated static func parseSpeed(_ line: String) -> String? {
+        let pattern: String
+        if line.contains("[download]") {
+            pattern = #"at\s+([0-9]+(?:\.[0-9]+)?\s*[KMGTP]?i?B/s)"#
+        } else if line.contains("下载中") {
+            pattern = #"([0-9]+(?:\.[0-9]+)?\s*[KMGTP]?i?B/s)"#
+        } else {
+            return nil
+        }
+        guard let re = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { return nil }
+        let ns = line as NSString
+        guard let m = re.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)),
+              m.numberOfRanges >= 2 else { return nil }
+        return ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespaces)
     }
 }
