@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 APP_NAME="VideoGrab"
-APP_VERSION="3.0.5"   # 应用版本：同时写入 Info.plist 的两个版本字段；发版打 tag 时与此保持一致
+APP_VERSION="3.0.6"   # 应用版本：同时写入 Info.plist 的两个版本字段；发版打 tag 时与此保持一致
 CONFIG="release"
 export MACOSX_DEPLOYMENT_TARGET=14.0
 BUILD_DIR=".build/${CONFIG}"

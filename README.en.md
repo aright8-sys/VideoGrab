@@ -37,7 +37,7 @@ Hover at the top center of your screen or press **Control–Option–D**. On dis
 
 Use the window icon to manage tasks and accounts. Closing the main window keeps the panel available. To quit, choose Settings → About → Quit VideoGrab.
 
-## What's in 3.0.5
+## What's in 3.0.6
 
 - Open a finished download or reveal it in Finder. Dismissing the result keeps the file and its history entry.
 - Pause and resume downloads, choose playlist items or torrent files, and search past downloads.
@@ -47,6 +47,17 @@ Use the window icon to manage tasks and accounts. Closing the main window keeps 
 See [components and licenses](docs/components.md) and [test results](docs/verification.md).
 
 ## 🆕 Changelog
+
+### v3.0.6 — Fix Xinpianchang downloads & format probing
+
+- 🔧 **Fixed Xinpianchang 403 download failures** — adapted to Xinpianchang's updated H5 share page and media play-token verification, preserving matching request headers for pre-signed CDN streams so public videos no longer fail with a 403 retry loop.
+- 🎚️ **Xinpianchang format probing** — "Formats & Episodes" now resolves available Xinpianchang progressive streams (resolution, bitrate, and file size) directly without hitting desktop anti-bot pages, and accepts H5 share URLs.
+
+### v3.0.5 — Notch HUD panel, resumable downloads & media export
+
+- 🖥️ **Top-edge Notch HUD panel** — hover at the top center of the screen or press `⌃⌥D` to open; play finished files or reveal them in Finder directly from the panel.
+- ⚡ **Resumable engine & BitTorrent** — added `vg-engine` for multi-range resumable transfers, playlist/gallery multi-select, magnet links, and `.torrent` file selection.
+- 🎬 **Media export & encrypted local storage** — export subtitles, cover art, Bilibili comments, and clips (HDR-safe stream copy), with locally encrypted credentials, queue state, and history.
 
 ### v2.5 — Vimeo removed & proxy detection fix
 
@@ -150,7 +161,7 @@ The "Check for updates" button in Settings → About upgrades VideoGrab itself. 
 
 ## Build & run
 
-Use an Apple Silicon Mac with Xcode Command Line Tools, Python 3 and a Go toolchain compatible with `engine/go.mod`. The first build creates an isolated Python environment in `.build/oss/` and builds the media tools. Run `./build-app.sh` and open `dist/3.0.5/VideoGrab.app`. Build outputs include ZIP, DMG, media component sources, a manifest and checksums.
+Use an Apple Silicon Mac with Xcode Command Line Tools, Python 3 and a Go toolchain compatible with `engine/go.mod`. The first build creates an isolated Python environment in `.build/oss/` and builds the media tools. Run `./build-app.sh` and open `dist/3.0.6/VideoGrab.app`. Build outputs include ZIP, DMG, media component sources, a manifest and checksums.
 
 ### Notes
 
