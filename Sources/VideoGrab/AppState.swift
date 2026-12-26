@@ -573,7 +573,7 @@ final class AppState: ObservableObject {
             resolveTask = Task { @MainActor [weak self] in
                 guard let self else { return }
                 do {
-                    let outcome = try await resolver.resolve(url, context: ResolveContext(quality: selectedQuality, proxyURL: nil))
+                    let outcome = try await resolver.resolve(url, context: ResolveContext(quality: selectedQuality, proxyURL: nil, selectedFormat: pinnedFormat))
                     guard id == self.downloadID, !Task.isCancelled else { return }
                     switch outcome {
                     case .direct(let mp4, let title, let referer, let headers, let forceDirect):

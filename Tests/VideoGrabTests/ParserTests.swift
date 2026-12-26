@@ -174,6 +174,12 @@ final class ParserTests: XCTestCase {
     func testXinpianchangArticleID() {
         XCTAssertEqual(XinpianchangResolver.articleID(from: "https://www.xinpianchang.com/a13456789?from=user"),
                        "13456789", "从 /aN 路径取数字 id")
+        XCTAssertEqual(XinpianchangResolver.articleID(from: "https://www.xinpianchang.com/a13902629?"),
+                       "13902629", "支持末尾空查询参数")
+        XCTAssertEqual(XinpianchangResolver.articleID(from: "https://h5.xinpianchang.com/article/index.html?id=13902629"),
+                       "13902629", "支持 H5 分享链接")
+        XCTAssertEqual(XinpianchangResolver.articleID(from: "https://app.xinpianchang.com/article/13902629"),
+                       "13902629", "支持旧 /article/N 路径")
         XCTAssertNil(XinpianchangResolver.articleID(from: "https://www.xinpianchang.com/videos"), "非文章页 nil")
     }
 
@@ -185,12 +191,34 @@ final class ParserTests: XCTestCase {
         XCTAssertNil(XinpianchangResolver.extractVidAppKey("<html>无视频数据</html>"))
     }
 
-    func testXinpianchangPickMP4RespectsQualityCapAndEmptyURL() {
+    func testXinpianchangExtractsNextDataTokenAndMediaURL() throws {
+        let html = """
+        <!DOCTYPE html><html><body>
+        <script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"detail":{"video":{"vid":"bKG8QdRX2zBwRJMy","appKey":"61a2f329348b3bf77","token":"v3.abc.def","expiredAt":1798270000}}}}}</script>
+        </body></html>
+        """
+        let auth = try XCTUnwrap(XinpianchangResolver.extractVidAppKey(html))
+        XCTAssertEqual(auth.vid, "bKG8QdRX2zBwRJMy")
+        XCTAssertEqual(auth.appKey, "61a2f329348b3bf77")
+        XCTAssertEqual(auth.token, "v3.abc.def")
+        XCTAssertEqual(auth.expiredAt, "1798270000")
+
+        let url = try XCTUnwrap(XinpianchangResolver.mediaAPIURL(for: auth))
+        let comps = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(comps.host, "mod-api.xinpianchang.com")
+        XCTAssertEqual(comps.path, "/mod/api/v2/media/bKG8QdRX2zBwRJMy")
+        let query = Dictionary(uniqueKeysWithValues: (comps.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        XCTAssertEqual(query["appKey"], "61a2f329348b3bf77")
+        XCTAssertEqual(query["token"], "v3.abc.def")
+        XCTAssertEqual(query["expiredAt"], "1798270000")
+    }
+
+    func testXinpianchangPickMP4RespectsQualityCapAndEmptyURL() throws {
         let json = """
-        {"data":{"title":"测试标题","resource":{"progressive":[
-            {"height":"1080","url":""},
-            {"height":"720","url":"https://cdn/u720.mp4"},
-            {"height":480,"url":"https://cdn/u480.mp4"}]}}}
+        {"data":{"title":"测试标题","duration":61,"resource":{"progressive":[
+            {"resourceId":101,"profile":"高清 1080p","height":"1080","width":"1920","url":""},
+            {"resourceId":102,"profile":"标清 720p","height":"720","width":"1280","bitrate":739612,"fps":"25/1","codecName":"h264 / aac","filesize":6234171,"url":"https://cdn/u720.mp4"},
+            {"resourceId":103,"profile":"流畅 360p","height":360,"width":640,"bitrate":158942,"fps":"25/1","codecName":"h264 / aac","filesize":1234567,"url":"https://cdn/u360.mp4"}]}}}
         """
         let data = Data(json.utf8)
         XCTAssertEqual(XinpianchangResolver.pickMP4(data, quality: .p720)?.mp4,
@@ -198,7 +226,14 @@ final class ParserTests: XCTestCase {
         XCTAssertEqual(XinpianchangResolver.pickMP4(data, quality: .best)?.mp4,
                        "https://cdn/u720.mp4", "最高画质也只选有直链的最高档")
         XCTAssertEqual(XinpianchangResolver.pickMP4(data, quality: .p1080)?.title, "测试标题")
+        XCTAssertEqual(XinpianchangResolver.pickMP4(data, quality: .best)?.userAgent, XinpianchangResolver.ua)
         XCTAssertNil(XinpianchangResolver.pickMP4(Data("{}".utf8), quality: .best), "结构不符 nil")
+
+        let probed = try XCTUnwrap(XinpianchangResolver.parseProbeResult(data))
+        XCTAssertEqual(probed.formats.map(\.id), ["102", "103"], "空 url 档位应被过滤")
+        XCTAssertEqual(probed.formats.first?.fps, 25.0)
+        XCTAssertEqual(XinpianchangResolver.pickMP4(data, quality: .best, selectedFormat: probed.formats[1])?.mp4,
+                       "https://cdn/u360.mp4", "指定格式时应精确命中对应直链")
     }
 
     // MARK: - 微信视频号短链

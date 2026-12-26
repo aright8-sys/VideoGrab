@@ -11,6 +11,7 @@ enum ResolveResult: Equatable, Sendable {
 struct ResolveContext: Sendable {
     let quality: Quality
     let proxyURL: String?
+    var selectedFormat: MediaFormat? = nil
 }
 
 /// 站点专用解析器协议：后续新增抖音/小红书/B站等专用解析时，统一实现此协议并注册到 `ResolverRegistry`。
@@ -55,14 +56,16 @@ struct XinpianchangSiteResolver: SiteResolver {
 
     func resolve(_ url: URL, context: ResolveContext) async throws -> ResolveResult {
         try await withCheckedThrowingContinuation { continuation in
-            XinpianchangResolver.resolve(url: url.absoluteString, quality: context.quality) { result in
+            XinpianchangResolver.resolve(url: url.absoluteString,
+                                         quality: context.quality,
+                                         selectedFormat: context.selectedFormat) { result in
                 switch result {
                 case .success(let r):
                     continuation.resume(returning: .direct(
                         url: r.mp4,
                         title: r.title,
-                        referer: "https://www.xinpianchang.com/",
-                        headers: [:],
+                        referer: r.referer,
+                        headers: ["User-Agent": r.userAgent],
                         forceDirectConnection: true
                     ))
                 case .failure(let err):

@@ -444,6 +444,9 @@ final class Downloader {
         let normalized = url.trimmingCharacters(in: .whitespacesAndNewlines)
         let parsedURL = URL(string: normalized)
         let host = parsedURL?.host ?? ""
+        if !flatPlaylist, Sites.isXinpianchang(host) {
+            return try await XinpianchangResolver.probe(url: normalized)
+        }
 
         let proxy: [String]? = await withCheckedContinuation { continuation in
             proxyArgs(forHost: host) { p in
