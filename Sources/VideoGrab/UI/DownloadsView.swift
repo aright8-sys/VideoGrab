@@ -45,16 +45,45 @@ struct DownloadsView: View {
                     }
                 }
                 if !state.mediaNotice.isEmpty { Text(state.mediaNotice).foregroundStyle(.secondary) }
-                if let error = state.lastClassifiedError, !state.isDownloading {
-                    HStack(spacing: 12) {
-                        Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
+                if !state.lastError.isEmpty && !state.isDownloading {
+                    let error = DownloadErrorClassifier.classify(state.lastError)
+                    let busy = state.updatingCore || state.installingDeno || state.isUpdatingApp
+                    HStack(alignment: .top, spacing: 12) {
+                        Image(systemName: "exclamationmark.circle").foregroundStyle(.orange).padding(.top, 2)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(error.title).fontWeight(.medium)
                             Text(error.suggestion).font(.callout).foregroundStyle(.secondary)
+                            if !state.errorActionStatus.isEmpty {
+                                HStack(spacing: 6) {
+                                    if state.updatingCore || state.installingDeno {
+                                        ProgressView().controlSize(.small)
+                                    }
+                                    Text(state.errorActionStatus)
+                                        .font(.callout)
+                                        .foregroundStyle(state.errorActionFailed ? Color.orange : Color.accentColor)
+                                }
+                            }
                         }
                         Spacer()
-                        if let action = error.primaryAction {
-                            Button(action.buttonTitle) { state.performErrorAction(action) }
+                        HStack(spacing: 8) {
+                            if let action = error.primaryAction {
+                                Button(action.activeButtonTitle(updatingCore: state.updatingCore, installingDeno: state.installingDeno)) {
+                                    state.performErrorAction(action)
+                                }
+                                .disabled(busy)
+                            }
+                            if let action = error.secondaryAction {
+                                Button(action.activeButtonTitle(updatingCore: state.updatingCore, installingDeno: state.installingDeno)) {
+                                    state.performErrorAction(action)
+                                }
+                                .disabled(busy)
+                            }
+                            if let action = error.tertiaryAction {
+                                Button(action.activeButtonTitle(updatingCore: state.updatingCore, installingDeno: state.installingDeno)) {
+                                    state.performErrorAction(action)
+                                }
+                                .disabled(busy)
+                            }
                         }
                     }.help(error.rawDetail)
                 }

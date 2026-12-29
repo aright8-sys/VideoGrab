@@ -44,7 +44,8 @@ enum Sites {
 
     // 需要读取浏览器 Cookie 才能稳定下载的站点（登录态/风控）
     static func needsCookies(_ host: String) -> Bool {
-        isBilibili(host) || isXiaohongshu(host) || isInstagram(host)
+        isBilibili(host) || isXiaohongshu(host) || isInstagram(host) || isYouTube(host)
+            || matches(host, ["x.com", "twitter.com", "douyin.com", "kuaishou.com"])
     }
 
     // 提取文本里全部 http(s) 链接：去重保序、剪掉句读尾巴。批量队列下载的入口。

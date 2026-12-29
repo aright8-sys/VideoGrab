@@ -262,8 +262,26 @@ final class Phase2Tests: XCTestCase {
         let geo = DownloadErrorClassifier.classify("ERROR: Video unavailable. This video is not available in your country")
         XCTAssertEqual(geo.category, .geoRestricted)
 
-        let login = DownloadErrorClassifier.classify("ERROR: Sign in to confirm you're not a bot. Use --cookies")
-        XCTAssertEqual(login.category, .needsLogin)
+        let loginOff = DownloadErrorClassifier.classify("ERROR: Sign in to confirm you're not a bot. Use --cookies", chromeFallbackEnabled: false)
+        XCTAssertEqual(loginOff.category, .needsLogin)
+        XCTAssertEqual(loginOff.primaryAction, .enableChromeAndRetry)
+        XCTAssertEqual(loginOff.secondaryAction, .openAccounts)
+
+        let loginOn = DownloadErrorClassifier.classify("ERROR: Sign in to confirm you're not a bot. Use --cookies", chromeFallbackEnabled: true)
+        XCTAssertEqual(loginOn.category, .needsLogin)
+        XCTAssertEqual(loginOn.primaryAction, .retry)
+        XCTAssertEqual(loginOn.secondaryAction, .openAccounts)
+
+        let keychain = DownloadErrorClassifier.classify("WARNING: find-generic-password failed\nERROR: Sign in to confirm you're not a bot", chromeFallbackEnabled: true)
+        XCTAssertEqual(keychain.category, .needsLogin)
+        XCTAssertEqual(keychain.title, "未能读取 Chrome 钥匙串授权")
+
+        let tcc = DownloadErrorClassifier.classify("PermissionError: Operation not permitted: '~/Library/Application Support/Google/Chrome'", chromeFallbackEnabled: true)
+        XCTAssertEqual(tcc.category, .needsLogin)
+        XCTAssertEqual(tcc.title, "需要开启「完全磁盘访问权限」才能读 Chrome")
+        XCTAssertEqual(tcc.primaryAction, .openFullDiskAccess)
+        XCTAssertEqual(tcc.secondaryAction, .retry)
+        XCTAssertEqual(tcc.tertiaryAction, .openAccounts)
 
         let rate = DownloadErrorClassifier.classify("ERROR: HTTP Error 403: Forbidden")
         XCTAssertEqual(rate.category, .rateLimited)
@@ -271,5 +289,36 @@ final class Phase2Tests: XCTestCase {
 
         let fallback = DownloadErrorClassifier.classify("ERROR: Something unexpected happened")
         XCTAssertEqual(fallback.category, .extractionFailed)
+    }
+
+    func testYouTubeCookieRecordAllowsGoogleAndYouTubeDomains() throws {
+        let input = [
+            ".youtube.com\tTRUE\t/\tTRUE\t0\tLOGIN_INFO\tytval",
+            ".google.com\tTRUE\t/\tTRUE\t0\tSID\tgval",
+            ".evil.com\tTRUE\t/\tTRUE\t0\tbad\tnope",
+        ].joined(separator: "\n")
+        let parsed = try LoginRecord.parse(input, site: .youtube)
+        XCTAssertTrue(parsed.contains("LOGIN_INFO"))
+        XCTAssertTrue(parsed.contains("SID"))
+        XCTAssertFalse(parsed.contains("evil.com"))
+    }
+
+    @MainActor
+    func testEnableChromeAndRetryTurnsOnChromeFallback() {
+        let defaults = UserDefaults.standard
+        let key = "VideoGrab.chromeFallback"
+        let hadPrior = defaults.object(forKey: key) != nil
+        let prior = defaults.object(forKey: key)
+        defer {
+            if hadPrior {
+                defaults.set(prior, forKey: key)
+            } else {
+                defaults.removeObject(forKey: key)
+            }
+        }
+        defaults.set(false, forKey: key)
+        let state = AppState(forTesting: true)
+        state.performErrorAction(.enableChromeAndRetry)
+        XCTAssertTrue(defaults.bool(forKey: key))
     }
 }

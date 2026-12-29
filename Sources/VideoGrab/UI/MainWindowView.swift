@@ -98,7 +98,7 @@ struct MainWindowView: View {
                 case .torrent: TorrentView(state: state, router: router).padding(26)
                 case .workspace: workspaceDetail.padding(.horizontal, 26).padding(.top, 22)
                 case .history: historyDetail.padding(.horizontal, 26).padding(.top, 22)
-                case .settings: PreferencesView(state: state, prefs: prefs, hud: hudController)
+                case .settings: PreferencesView(state: state, prefs: prefs, hud: hudController, router: router)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

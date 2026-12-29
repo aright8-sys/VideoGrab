@@ -244,7 +244,9 @@ struct SiteBrowser: NSViewRepresentable {
     static func make() -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
-        return WKWebView(frame: .zero, configuration: config)
+        let view = WKWebView(frame: .zero, configuration: config)
+        view.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+        return view
     }
     func makeNSView(context: Context) -> WKWebView { web }
     func updateNSView(_ nsView: WKWebView, context: Context) {}

@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import SQLite3
 
 enum Quality: String, Codable, CaseIterable, Identifiable, Sendable {
     case best = "最高画质"
@@ -187,14 +188,149 @@ final class Downloader {
         return env
     }
 
-    private func credentials(host: String) throws -> (args:[String], record:LoginRecord?) {
+    enum ChromeAccessState: Equatable, Sendable {
+        case readable(spec: String)
+        case permissionDenied
+        case notInstalled
+    }
+
+    nonisolated static func chromeAccessState(
+        forHost host: String,
+        chromeRoot: URL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Google/Chrome", isDirectory: true)
+    ) -> ChromeAccessState {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: chromeRoot.path, isDirectory: &isDir), isDir.boolValue else {
+            return .notInstalled
+        }
+        let entries: [URL]
+        do {
+            entries = try fm.contentsOfDirectory(
+                at: chromeRoot,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            )
+        } catch {
+            return .permissionDenied
+        }
+        var candidates: [(name: String, cookiesURL: URL, modified: Date)] = []
+        for entry in entries {
+            let name = entry.lastPathComponent
+            guard name == "Default" || name.hasPrefix("Profile ") else { continue }
+            var subDir: ObjCBool = false
+            guard fm.fileExists(atPath: entry.path, isDirectory: &subDir), subDir.boolValue else { continue }
+            let cookiesURL = entry.appendingPathComponent("Cookies")
+            guard fm.fileExists(atPath: cookiesURL.path) else { continue }
+            let attrs = try? fm.attributesOfItem(atPath: cookiesURL.path)
+            let modified = (attrs?[.modificationDate] as? Date) ?? .distantPast
+            candidates.append((name: name, cookiesURL: cookiesURL, modified: modified))
+        }
+        guard candidates.count >= 2 else { return .readable(spec: "chrome") }
+        candidates.sort { $0.modified > $1.modified }
+        for candidate in candidates {
+            if profileHasSiteCookies(cookiesFile: candidate.cookiesURL, forHost: host) {
+                return .readable(spec: "chrome:\(candidate.name)")
+            }
+        }
+        return .readable(spec: "chrome")
+    }
+
+    nonisolated static func chromeBrowserSpec(
+        forHost host: String,
+        chromeRoot: URL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Google/Chrome", isDirectory: true)
+    ) -> String {
+        switch chromeAccessState(forHost: host, chromeRoot: chromeRoot) {
+        case .readable(let spec): return spec
+        case .permissionDenied, .notInstalled: return "chrome"
+        }
+    }
+
+    private nonisolated static func profileHasSiteCookies(cookiesFile: URL, forHost host: String) -> Bool {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("vg-chrome-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        } catch {
+            return false
+        }
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let copyURL = tempDir.appendingPathComponent("Cookies")
+        do {
+            try fm.copyItem(at: cookiesFile, to: copyURL)
+        } catch {
+            return false
+        }
+        for suffix in ["-wal", "-shm"] {
+            let sidecar = URL(fileURLWithPath: cookiesFile.path + suffix)
+            if fm.fileExists(atPath: sidecar.path) {
+                try? fm.copyItem(at: sidecar, to: URL(fileURLWithPath: copyURL.path + suffix))
+            }
+        }
+
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(copyURL.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+            sqlite3_close(db)
+            return false
+        }
+        defer { sqlite3_close(db) }
+
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT host_key, name, expires_utc FROM cookies", -1, &stmt, nil) == SQLITE_OK,
+              let stmt else {
+            return false
+        }
+        defer { sqlite3_finalize(stmt) }
+
+        let nowChromeUTC = Int64((Date().timeIntervalSince1970 + 11_644_473_600) * 1_000_000)
+        let isYouTube = Sites.isYouTube(host)
+        let isBilibili = Sites.isBilibili(host)
+        let fallbackDomains = LoginSite.site(for: host)?.cookieDomains ?? [host.lowercased()]
+        var youtubeNames = Set<String>()
+
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let expiresUTC = sqlite3_column_int64(stmt, 2)
+            if expiresUTC != 0 && expiresUTC <= nowChromeUTC { continue }
+            guard let hostPtr = sqlite3_column_text(stmt, 0),
+                  let namePtr = sqlite3_column_text(stmt, 1) else { continue }
+            let cleanHost = String(cString: hostPtr).trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            let name = String(cString: namePtr)
+            if isYouTube {
+                if Sites.matches(cleanHost, ["youtube.com"]) {
+                    youtubeNames.insert(name)
+                }
+            } else if isBilibili {
+                if Sites.matches(cleanHost, ["bilibili.com"]) && name == "SESSDATA" {
+                    return true
+                }
+            } else if Sites.matches(cleanHost, fallbackDomains) {
+                return true
+            }
+        }
+        if isYouTube {
+            return youtubeNames.contains("LOGIN_INFO")
+                && !youtubeNames.isDisjoint(with: ["SAPISID", "__Secure-1PAPISID", "__Secure-3PAPISID"])
+        }
+        return false
+    }
+
+    private func credentials(host: String, forceBrowserCookies: Bool = false) throws -> (args:[String], record:LoginRecord?, chromeBlocked:Bool) {
         if let record = try LoginSite.site(for:host)?.read() {
-            return (["--cookies","/dev/fd/0"],record)
+            return (["--cookies","/dev/fd/0"],record,false)
         }
-        if Sites.needsCookies(host) && UserDefaults.standard.bool(forKey:"VideoGrab.chromeFallback") {
-            return (["--cookies-from-browser","chrome"],nil)
+        if UserDefaults.standard.bool(forKey:"VideoGrab.chromeFallback") && (forceBrowserCookies || Sites.needsCookies(host)) {
+            switch Self.chromeAccessState(forHost: host) {
+            case .readable(let spec):
+                return (["--cookies-from-browser", spec], nil, false)
+            case .permissionDenied:
+                return ([], nil, true)
+            case .notInstalled:
+                return (["--cookies-from-browser", "chrome"], nil, false)
+            }
         }
-        return ([],nil)
+        return ([],nil,false)
     }
 
     // 首次运行把打包的 yt-dlp + ffmpeg 拷到 App Support（可写、可自更新）
@@ -244,7 +380,7 @@ final class Downloader {
             codecPreference: codecPreference,
             selectedFormat: selectedFormat
         )
-        var auth: (args:[String], record:LoginRecord?)
+        var auth: (args:[String], record:LoginRecord?, chromeBlocked:Bool)
         do { auth = try credentials(host:host) }
         catch { onFinish(.failure("无法读取登录信息，请前往设置重新登录。")); return }
         if let raw = extraHeaders["Cookie"], !host.isEmpty, auth.record == nil {
@@ -254,10 +390,11 @@ final class Downloader {
                 return "\(host)\tFALSE\t/\tTRUE\t0\t\(pair[0])\t\(pair[1])"
             }
             if !pairs.isEmpty {
-                auth = (["--cookies","/dev/fd/0"],LoginRecord(text:"# Netscape HTTP Cookie File\n"+pairs.joined(separator:"\n")+"\n"))
+                auth = (["--cookies","/dev/fd/0"],LoginRecord(text:"# Netscape HTTP Cookie File\n"+pairs.joined(separator:"\n")+"\n"),false)
             }
         }
         args += ["--ignore-config"] + auth.args
+        let fallbackHost: String? = (!host.isEmpty && auth.args.isEmpty && !auth.chromeBlocked && UserDefaults.standard.bool(forKey: "VideoGrab.chromeFallback")) ? host : nil
         for key in extraHeaders.keys.sorted() where key.lowercased() != "cookie" {
             if let value = extraHeaders[key], !value.isEmpty {
                 args += ["--add-header", "\(key):\(value)"]
@@ -316,6 +453,8 @@ final class Downloader {
                 }
                 proc.arguments = args + proxy + ["--", normalized]
                 self.runDownload(proc, retryOnForbidden: Sites.isYouTube(host), allowAlternateStream: selectedFormat == nil && quality != .audio,
+                                 browserCookieFallbackHost: fallbackHost,
+                                 chromeBlocked: auth.chromeBlocked,
                                  onProgress: onProgress, onFinish: onFinish)
             }
         }
@@ -348,6 +487,8 @@ final class Downloader {
     }
 
     func runDownload(_ proc: Process, retryOnForbidden: Bool, allowAlternateStream: Bool = false,
+                     browserCookieFallbackHost: String? = nil,
+                     chromeBlocked: Bool = false,
                      onProgress: @escaping (Double?, String?) -> Void,
                      onFinish: @escaping (DownloadResult) -> Void) {
         let pipe = Pipe()
@@ -367,6 +508,7 @@ final class Downloader {
             var finalName = ""
             var tail: [String] = []   // 保留最后若干行用于报错
             var lastError = ""        // 单独记下 ERROR 行，报错时优先展示
+            var cookieWarning = ""    // 保留 Chrome Cookie 读取/钥匙串/TCC 告警
             var buffer = Data()
 
             func handleLine(_ raw: String) {
@@ -374,6 +516,16 @@ final class Downloader {
                 guard !trimmed.isEmpty else { return }
                 tail.append(trimmed)
                 if tail.count > 20 { tail.removeFirst() }
+                let lower = trimmed.lowercased()
+                if lower.contains("find-generic-password failed")
+                    || lower.contains("cannot decrypt v10 cookies")
+                    || lower.contains("failed to decrypt cookie") {
+                    cookieWarning = "Chrome Keychain access failed"
+                } else if lower.contains("could not find chrome cookies database")
+                    || (lower.contains("operation not permitted")
+                        && (lower.contains("chrome") || lower.contains("cookies") || lower.contains("google/chrome"))) {
+                    cookieWarning = "Chrome data access denied"
+                }
                 if trimmed.hasPrefix("ERROR") || trimmed.contains("Got error:") || trimmed.contains("Giving up after") {
                     lastError = trimmed
                 }
@@ -408,9 +560,85 @@ final class Downloader {
             Task { @MainActor in
                 guard self.process === proc else { return }
                 self.process = nil
+                let combinedOutput = (tail + (lastError.isEmpty ? [] : [lastError])).joined(separator: "\n")
+                let baseFailure = !lastError.isEmpty ? lastError : tail.suffix(6).joined(separator: "\n")
+                let failureDetail: String
+                if !cookieWarning.isEmpty && !baseFailure.contains(cookieWarning) {
+                    failureDetail = baseFailure.isEmpty ? cookieWarning : "\(cookieWarning)\n\(baseFailure)"
+                } else {
+                    failureDetail = baseFailure
+                }
                 if proc.terminationStatus == 0 {
                     onFinish(.success(finalName.isEmpty ? "下载完成" : finalName))
-                } else if retryOnForbidden && Self.canRetryTransfer(lastError) {
+                } else if chromeBlocked && DownloadErrorClassifier.classify(failureDetail, chromeFallbackEnabled: true).category == .needsLogin {
+                    let targetHost = URL(string: proc.arguments?.last ?? "")?.host ?? ""
+                    if case .readable(let spec) = Self.chromeAccessState(forHost: targetHost) {
+                        let retry = Process()
+                        retry.executableURL = proc.executableURL
+                        var args = proc.arguments ?? []
+                        let cookieArgs = ["--cookies-from-browser", spec]
+                        if let sep = args.firstIndex(of: "--") {
+                            args.insert(contentsOf: cookieArgs, at: sep)
+                        } else if !args.isEmpty {
+                            args.insert(contentsOf: cookieArgs, at: args.count - 1)
+                        } else {
+                            args = cookieArgs
+                        }
+                        retry.arguments = args
+                        retry.environment = proc.environment
+                        onProgress(-1, "检测到需要登录，正在读取 Chrome 登录态重试…")
+                        self.runDownload(retry, retryOnForbidden: retryOnForbidden, allowAlternateStream: allowAlternateStream,
+                                         browserCookieFallbackHost: nil, chromeBlocked: false, onProgress: onProgress, onFinish: onFinish)
+                    } else {
+                        let detail = failureDetail.lowercased().contains("chrome data access denied")
+                            ? failureDetail
+                            : "Chrome data access denied\n\(failureDetail)"
+                        onFinish(.failure(Privacy.clean(detail)))
+                    }
+                } else if let fallbackHost = browserCookieFallbackHost,
+                          DownloadErrorClassifier.classify(failureDetail, chromeFallbackEnabled: true).category == .needsLogin {
+                    switch Self.chromeAccessState(forHost: fallbackHost) {
+                    case .permissionDenied:
+                        let detail = failureDetail.lowercased().contains("chrome data access denied")
+                            ? failureDetail
+                            : "Chrome data access denied\n\(failureDetail)"
+                        onFinish(.failure(Privacy.clean(detail)))
+                    case .readable(let spec):
+                        let retry = Process()
+                        retry.executableURL = proc.executableURL
+                        var args = proc.arguments ?? []
+                        let cookieArgs = ["--cookies-from-browser", spec]
+                        if let sep = args.firstIndex(of: "--") {
+                            args.insert(contentsOf: cookieArgs, at: sep)
+                        } else if !args.isEmpty {
+                            args.insert(contentsOf: cookieArgs, at: args.count - 1)
+                        } else {
+                            args = cookieArgs
+                        }
+                        retry.arguments = args
+                        retry.environment = proc.environment
+                        onProgress(-1, "检测到需要登录，正在读取 Chrome 登录态重试…")
+                        self.runDownload(retry, retryOnForbidden: retryOnForbidden, allowAlternateStream: allowAlternateStream,
+                                         browserCookieFallbackHost: nil, chromeBlocked: false, onProgress: onProgress, onFinish: onFinish)
+                    case .notInstalled:
+                        let retry = Process()
+                        retry.executableURL = proc.executableURL
+                        var args = proc.arguments ?? []
+                        let cookieArgs = ["--cookies-from-browser", "chrome"]
+                        if let sep = args.firstIndex(of: "--") {
+                            args.insert(contentsOf: cookieArgs, at: sep)
+                        } else if !args.isEmpty {
+                            args.insert(contentsOf: cookieArgs, at: args.count - 1)
+                        } else {
+                            args = cookieArgs
+                        }
+                        retry.arguments = args
+                        retry.environment = proc.environment
+                        onProgress(-1, "检测到需要登录，正在读取 Chrome 登录态重试…")
+                        self.runDownload(retry, retryOnForbidden: retryOnForbidden, allowAlternateStream: allowAlternateStream,
+                                         browserCookieFallbackHost: nil, chromeBlocked: false, onProgress: onProgress, onFinish: onFinish)
+                    }
+                } else if retryOnForbidden && Self.canRetryTransfer(combinedOutput) {
                     let retry = Process()
                     retry.executableURL = proc.executableURL
                     var args = proc.arguments ?? []
@@ -426,11 +654,10 @@ final class Downloader {
                     }
                     onProgress(-1, allowAlternateStream ? "连接中断，正在重试，画质可能降低…" : "连接中断，正在按原格式重试…")
                     self.runDownload(retry, retryOnForbidden: false, onProgress: onProgress, onFinish: onFinish)
-                } else if !lastError.isEmpty {
-                    onFinish(.failure(Privacy.clean(lastError)))
+                } else if !failureDetail.isEmpty {
+                    onFinish(.failure(Privacy.clean(failureDetail)))
                 } else {
-                    let msg = tail.suffix(6).joined(separator: "\n")
-                    onFinish(.failure(msg.isEmpty ? "下载失败（退出码 \(proc.terminationStatus)）" : Privacy.clean(msg)))
+                    onFinish(.failure("下载失败（退出码 \(proc.terminationStatus)）"))
                 }
             }
         }
@@ -498,7 +725,10 @@ final class Downloader {
                     } else {
                         let errStr = String(data: errData, encoding: .utf8)?
                             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                        let msg = errStr.isEmpty ? "解析格式失败（退出码 \(proc.terminationStatus)）" : errStr
+                        var msg = errStr.isEmpty ? "解析格式失败（退出码 \(proc.terminationStatus)）" : errStr
+                        if auth.chromeBlocked && DownloadErrorClassifier.classify(msg, chromeFallbackEnabled: true).category == .needsLogin {
+                            msg = "Chrome data access denied\n\(msg)"
+                        }
                         continuation.resume(throwing: NSError(domain: "VideoGrab", code: Int(proc.terminationStatus), userInfo: [NSLocalizedDescriptionKey: Privacy.clean(msg)]))
                     }
                 }
@@ -571,16 +801,27 @@ final class Downloader {
         }
     }
 
-    func updateCore(_ done: @escaping (String) -> Void) {
-        guard let ytDlp = ytDlpPath() else { done("找不到 yt-dlp"); return }
+    func updateCore(_ done: @escaping (Bool, String) -> Void) {
+        guard let ytDlp = ytDlpPath() else { done(false, "找不到 yt-dlp"); return }
         // yt-dlp -U 从 GitHub 拉更新，属国外站点，走本地代理（探测不到则直连）
         detectLocalProxy { p in
             var args = ["-U"]
             if let p { args += ["--proxy", p] }
             Task { @MainActor [args] in
                 self.runCapture(exe: ytDlp, args: args) { out, code in
-                    let last = out.split(separator: "\n").last.map(String.init) ?? out
-                    done(code == 0 ? "内核已是最新或已更新：\(last)" : "更新失败：\(last)")
+                    let lines = out.split(whereSeparator: \.isNewline)
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                    let last = Privacy.clean(lines.last ?? "")
+                    if code == 0 {
+                        if out.localizedCaseInsensitiveContains("is up to date") {
+                            done(true, "下载内核已是最新版")
+                        } else {
+                            done(true, last.isEmpty ? "下载内核已更新" : "下载内核已更新：\(last)")
+                        }
+                    } else {
+                        done(false, last.isEmpty ? "内核更新失败" : "内核更新失败：\(last)")
+                    }
                 }
             }
         }

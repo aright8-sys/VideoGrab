@@ -1,3 +1,4 @@
+import SQLite3
 import XCTest
 @testable import VideoGrab
 
@@ -25,8 +26,72 @@ final class ParserTests: XCTestCase {
         XCTAssertTrue(Sites.needsCookies("www.bilibili.com"))
         XCTAssertTrue(Sites.needsCookies("xiaohongshu.com"))
         XCTAssertTrue(Sites.needsCookies("instagram.com"))
+        XCTAssertTrue(Sites.needsCookies("youtube.com"))
+        XCTAssertTrue(Sites.needsCookies("www.youtube.com"))
+        XCTAssertTrue(Sites.needsCookies("youtu.be"))
+        XCTAssertTrue(Sites.needsCookies("x.com"))
+        XCTAssertTrue(Sites.needsCookies("twitter.com"))
+        XCTAssertTrue(Sites.needsCookies("douyin.com"))
+        XCTAssertTrue(Sites.needsCookies("kuaishou.com"))
         XCTAssertFalse(Sites.needsCookies("vimeo.com"))
-        XCTAssertFalse(Sites.needsCookies("youtube.com"))
+        XCTAssertFalse(Sites.needsCookies("example.com"))
+        XCTAssertFalse(Sites.needsCookies("youtube.com.evil.com"))
+    }
+
+    func testChromeBrowserSpecPicksProfileLoggedIntoYouTube() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("vg-chrome-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+
+        XCTAssertEqual(Downloader.chromeAccessState(forHost: "www.youtube.com", chromeRoot: root), .notInstalled)
+        XCTAssertEqual(Downloader.chromeBrowserSpec(forHost: "www.youtube.com", chromeRoot: root), "chrome")
+
+        func writeCookiesDB(profile: String, rows: [(host: String, name: String, expiresUTC: Int64)], modifiedAt: Date) throws {
+            let dir = root.appendingPathComponent(profile, isDirectory: true)
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            let dbURL = dir.appendingPathComponent("Cookies")
+            var db: OpaquePointer?
+            XCTAssertEqual(sqlite3_open(dbURL.path, &db), SQLITE_OK)
+            defer { sqlite3_close(db) }
+            XCTAssertEqual(
+                sqlite3_exec(db, "CREATE TABLE cookies (host_key TEXT, name TEXT, expires_utc INTEGER)", nil, nil, nil),
+                SQLITE_OK
+            )
+            var stmt: OpaquePointer?
+            XCTAssertEqual(sqlite3_prepare_v2(db, "INSERT INTO cookies (host_key, name, expires_utc) VALUES (?, ?, ?)", -1, &stmt, nil), SQLITE_OK)
+            defer { sqlite3_finalize(stmt) }
+            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            for row in rows {
+                sqlite3_reset(stmt)
+                sqlite3_bind_text(stmt, 1, row.host, -1, transient)
+                sqlite3_bind_text(stmt, 2, row.name, -1, transient)
+                sqlite3_bind_int64(stmt, 3, row.expiresUTC)
+                XCTAssertEqual(sqlite3_step(stmt), SQLITE_DONE)
+            }
+            try fm.setAttributes([.modificationDate: modifiedAt], ofItemAtPath: dbURL.path)
+        }
+
+        let futureChromeUTC = Int64((Date().timeIntervalSince1970 + 86400 + 11_644_473_600) * 1_000_000)
+        try writeCookiesDB(
+            profile: "Default",
+            rows: [
+                (".youtube.com", "LOGIN_INFO", futureChromeUTC),
+                (".youtube.com", "__Secure-3PAPISID", futureChromeUTC),
+            ],
+            modifiedAt: Date().addingTimeInterval(-3600)
+        )
+        // Single profile falls back to generic "chrome".
+        XCTAssertEqual(Downloader.chromeAccessState(forHost: "www.youtube.com", chromeRoot: root), .readable(spec: "chrome"))
+        XCTAssertEqual(Downloader.chromeBrowserSpec(forHost: "www.youtube.com", chromeRoot: root), "chrome")
+
+        // Adding a newer profile without YouTube login cookies must still pick Default.
+        try writeCookiesDB(
+            profile: "Profile 1",
+            rows: [(".youtube.com", "VISITOR_INFO1_LIVE", futureChromeUTC)],
+            modifiedAt: Date()
+        )
+        XCTAssertEqual(Downloader.chromeAccessState(forHost: "www.youtube.com", chromeRoot: root), .readable(spec: "chrome:Default"))
+        XCTAssertEqual(Downloader.chromeBrowserSpec(forHost: "www.youtube.com", chromeRoot: root), "chrome:Default")
     }
 
     // MARK: - 剪贴板链接识别
@@ -167,6 +232,58 @@ final class ParserTests: XCTestCase {
             finished.fulfill()
         }
         await fulfillment(of: [finished], timeout: 5)
+    }
+
+    @MainActor
+    func testDownloadRetriesOn403BeforeAbortLineAndPreservesCookieWarning() async throws {
+        let marker = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: marker) }
+        let process403 = Process()
+        process403.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process403.arguments = ["-c", """
+            if [ ! -e "$1" ]; then
+                touch "$1" || exit 2
+                printf 'ERROR: unable to download video data: HTTP Error 403: Forbidden\\n' >&2
+                printf 'ERROR: aborting due to --abort-on-unavailable-fragments\\n' >&2
+                exit 1
+            fi
+            printf '[Merger] Merging formats into "%s"\\n' "$2"
+            """, "yt-dlp", marker.path, "Recovered.mp4"]
+
+        let retryExp = expectation(description: "403 在后续 abort ERROR 覆盖后仍应触发重试")
+        let downloader = Downloader()
+        downloader.runDownload(process403, retryOnForbidden: true, onProgress: { _, _ in }) { result in
+            if case .success(let name) = result {
+                XCTAssertEqual(name, "Recovered.mp4")
+            } else {
+                XCTFail("应成功重试并返回文件名，实际：\(result)")
+            }
+            retryExp.fulfill()
+        }
+        await fulfillment(of: [retryExp], timeout: 5)
+
+        let warnProc = Process()
+        warnProc.executableURL = URL(fileURLWithPath: "/bin/sh")
+        warnProc.arguments = ["-c", """
+            printf 'WARNING: find-generic-password failed\\n' >&2
+            printf 'ERROR: Sign in to confirm you are not a bot\\n' >&2
+            exit 1
+            """]
+        let warnExp = expectation(description: "保留钥匙串告警")
+        downloader.runDownload(warnProc, retryOnForbidden: false, onProgress: { _, _ in }) { result in
+            if case .failure(let msg) = result {
+                XCTAssertTrue(msg.contains("Chrome Keychain access failed"), msg)
+                XCTAssertTrue(msg.contains("Sign in"), msg)
+                XCTAssertEqual(
+                    DownloadErrorClassifier.classify(msg, chromeFallbackEnabled: true).title,
+                    "未能读取 Chrome 钥匙串授权"
+                )
+            } else {
+                XCTFail("应返回包含告警的失败信息")
+            }
+            warnExp.fulfill()
+        }
+        await fulfillment(of: [warnExp], timeout: 5)
     }
 
     // MARK: - 新片场解析

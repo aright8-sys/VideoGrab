@@ -84,12 +84,20 @@ enum LoginSite: String, CaseIterable, Identifiable, Codable {
         case .kuaishou: return "快手"
         }
     }
+    var cookieDomains: [String] {
+        switch self {
+        case .youtube: return ["youtube.com", "google.com"]
+        case .x: return ["x.com", "twitter.com"]
+        default: return [rawValue]
+        }
+    }
     var page: URL { URL(string: "https://" + (self == .x ? "" : "www.") + rawValue + "/")! }
     static func site(for host: String) -> Self? {
         if Sites.isBilibili(host) { return .bili }
         if Sites.isXiaohongshu(host) { return .red }
         if Sites.isYouTube(host) { return .youtube }
         if Sites.isInstagram(host) { return .instagram }
+        if Sites.matches(host, ["x.com", "twitter.com"]) { return .x }
         return allCases.first { Sites.matches(host, [$0.rawValue]) }
     }
     var file: URL { VGPaths.root.appendingPathComponent("cookies/\(rawValue).enc") }
@@ -126,7 +134,7 @@ struct LoginRecord: Codable {
             guard f.count == 7, f[2].hasPrefix("/"), !f[5].isEmpty,
                 ["TRUE", "FALSE"].contains(f[1]), ["TRUE", "FALSE"].contains(f[3]),
                 let exp = Double(f[4]), exp == 0 || exp > Date().timeIntervalSince1970,
-                Sites.matches(f[0].trimmingCharacters(in: CharacterSet(charactersIn: ".")), [site.rawValue])
+                Sites.matches(f[0].trimmingCharacters(in: CharacterSet(charactersIn: ".")), site.cookieDomains)
             else { return nil }
             return row
         }

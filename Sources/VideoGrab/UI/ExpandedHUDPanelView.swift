@@ -259,15 +259,27 @@ struct ExpandedHUDPanelView: View {
                 }
             }
         } else if !state.lastError.isEmpty && (state.lastActiveURL.isEmpty || links.contains(state.lastActiveURL) || links.isEmpty) {
-            let error = state.lastClassifiedError ?? DownloadErrorClassifier.classify(state.lastError)
+            let error = DownloadErrorClassifier.classify(state.lastError)
             notice(symbol: "exclamationmark", color: HUDTheme.warning) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(error.title).fontWeight(.semibold)
                     Text(error.suggestion).foregroundStyle(HUDTheme.secondary).font(.system(size: 11.5, weight: .regular))
                         .fixedSize(horizontal: false, vertical: true)
+                    if !state.errorActionStatus.isEmpty {
+                        HStack(spacing: 6) {
+                            if state.updatingCore || state.installingDeno {
+                                ProgressView().controlSize(.mini).tint(HUDTheme.accent)
+                            }
+                            Text(state.errorActionStatus)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(state.errorActionFailed ? HUDTheme.warning : HUDTheme.accent)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                     HStack(spacing: 14) {
                         if let action = error.primaryAction { errorButton(action) }
                         if let action = error.secondaryAction { errorButton(action) }
+                        if let action = error.tertiaryAction { errorButton(action) }
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -350,9 +362,16 @@ struct ExpandedHUDPanelView: View {
     }
 
     private func errorButton(_ action: ErrorAction) -> some View {
-        Button(action.buttonTitle) { state.performErrorAction(action) }
-            .foregroundStyle(HUDTheme.accent)
-            .disabled(state.updatingCore || state.installingDeno || state.isUpdatingApp)
+        let busy = state.updatingCore || state.installingDeno || state.isUpdatingApp
+        let title = action.activeButtonTitle(updatingCore: state.updatingCore, installingDeno: state.installingDeno)
+        return Button(title) {
+            if (action == .openSettings || action == .openAccounts || action == .openFullDiskAccess) && !controller.isPinned {
+                controller.collapse()
+            }
+            state.performErrorAction(action)
+        }
+        .foregroundStyle(busy ? HUDTheme.secondary : HUDTheme.accent)
+        .disabled(busy)
     }
 }
 

@@ -4,6 +4,7 @@ import SwiftUI
 @MainActor
 final class MainWindowRouter: ObservableObject {
     @Published var selectedTab: MainWindowTab = .downloads
+    @Published var settingsPage: Int = 0
 }
 
 @MainActor
@@ -17,9 +18,12 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         super.init()
     }
 
-    func show(tab: MainWindowTab? = nil) {
+    func show(tab: MainWindowTab? = nil, settingsPage: Int? = nil) {
         if let tab {
             router.selectedTab = tab
+        }
+        if let settingsPage {
+            router.settingsPage = settingsPage
         }
         let win = ensureWindow()
         NSApp.activate(ignoringOtherApps: true)

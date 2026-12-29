@@ -145,14 +145,17 @@ while IFS='|' read -r dependency dir; do
         fi
     done
 done
-echo "==> 本地签名和校验"
+SIGN_IDENTITY="${VG_CODESIGN_IDENTITY:--}"
+echo "==> 本地签名和校验 (${SIGN_IDENTITY})"
 for bin in "$APP_BUNDLE"/Contents/Resources/bin/*; do
     otool -arch arm64 -l "$bin" | awk '/cmd LC_BUILD_VERSION/ { build=1 }
         build && /minos/ { found=1; if ($2+0 > 14) exit 1 }
         END { if (!found) exit 1 }' || { echo "Check macOS deployment target for $bin" >&2; exit 1; }
-    if ! codesign --verify "$bin" 2>/dev/null; then codesign --force --sign - "$bin"; fi
+    if [ "$SIGN_IDENTITY" != "-" ] || ! codesign --verify "$bin" 2>/dev/null; then
+        codesign --force --sign "$SIGN_IDENTITY" "$bin"
+    fi
 done
-codesign --force --sign - "$APP_BUNDLE"
+codesign --force --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
 codesign --verify --deep --strict "$APP_BUNDLE"
 ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$STAGING/VideoGrab.zip"
 mkdir "$STAGING/image"

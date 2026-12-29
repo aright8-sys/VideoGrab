@@ -53,6 +53,8 @@ final class AppState: ObservableObject {
     @Published var downloadSpeed: String = ""
     @Published var lastError: String = ""
     @Published var lastClassifiedError: ClassifiedError?
+    @Published var errorActionStatus: String = ""
+    @Published var errorActionFailed: Bool = false
     @Published var lastFinishedItem: RecentDownload?
     @Published var lastActiveURL: String = ""
     @Published var clipboardToast: String?
@@ -201,6 +203,12 @@ final class AppState: ObservableObject {
                 store = TaskStore()
                 history = HistoryStore()
                 suspended = pending
+                if linkLines.isEmpty {
+                    let failedLinks = pending.filter(\.failed).map(\.link).filter { $0.hasPrefix("http") }
+                    if !failedLinks.isEmpty {
+                        replaceURLText(failedLinks.joined(separator: "\n"))
+                    }
+                }
                 if let recent { recentDownloads = recent }
                 else { storageError = "无法读取历史记录，原文件已保留。" }
                 LoginManager.shared.renewIfNeeded()
@@ -248,7 +256,11 @@ final class AppState: ObservableObject {
         linkLines = next
     }
 
-    func clearLinks() { linkLines = [] }
+    func clearLinks() {
+        linkLines = []
+        errorActionStatus = ""
+        errorActionFailed = false
+    }
 
     func lineBinding(_ id: UUID) -> Binding<String> {
         Binding(
@@ -506,6 +518,8 @@ final class AppState: ObservableObject {
             statusLine = ""
             lastError = msg
             lastClassifiedError = DownloadErrorClassifier.classify(msg)
+            errorActionStatus = ""
+            errorActionFailed = false
             endDownloadActivity()
         }
     }
@@ -525,6 +539,8 @@ final class AppState: ObservableObject {
         downloadSpeed = ""
         lastError = ""
         lastClassifiedError = nil
+        errorActionStatus = ""
+        errorActionFailed = false
         lastFinishedItem = nil
         lastActiveURL = trimmed
         statusLine = "准备中…"
@@ -748,6 +764,8 @@ final class AppState: ObservableObject {
                         self.statusLine = ""
                         self.lastError = msg
                         self.lastClassifiedError = DownloadErrorClassifier.classify(msg)
+                        self.errorActionStatus = ""
+                        self.errorActionFailed = false
                     }
                 }
             }
@@ -779,16 +797,30 @@ final class AppState: ObservableObject {
         }
     }
 
-    func updateCore() {
+    func updateCore(retryAfterSuccess: Bool = false) {
         guard !updatingCore else { return }
         updatingCore = true
         statusLine = "正在更新下载内核…"
-        downloader.updateCore { [weak self] msg in
+        if retryAfterSuccess {
+            errorActionFailed = false
+            errorActionStatus = "正在更新下载内核，完成后将自动重试…"
+        }
+        downloader.updateCore { [weak self] ok, msg in
             Task { @MainActor in
                 guard let self else { return }
                 self.updatingCore = false
                 self.statusLine = msg
                 self.readCoreVersion()
+                if retryAfterSuccess {
+                    if ok {
+                        self.errorActionFailed = false
+                        self.errorActionStatus = "\(msg)，正在重新开始下载…"
+                        self.retryLastFailedDownload()
+                    } else {
+                        self.errorActionFailed = true
+                        self.errorActionStatus = msg
+                    }
+                }
             }
         }
     }
@@ -807,10 +839,14 @@ final class AppState: ObservableObject {
         }
     }
 
-    func installDenoRuntime() {
+    func installDenoRuntime(retryAfterSuccess: Bool = false) {
         guard !installingDeno else { return }
         installingDeno = true
         denoStatus = "正在下载并校验 Deno \(DenoRuntimeManager.pinnedVersion)…"
+        if retryAfterSuccess {
+            errorActionFailed = false
+            errorActionStatus = "正在安装 Deno，完成后将自动重试…"
+        }
         let binDir = downloader.managedBinDir
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -818,10 +854,21 @@ final class AppState: ObservableObject {
             do {
                 let path = try await DenoRuntimeManager.ensureInstalled(appSupportBin: binDir, proxyURL: proxy)
                 self.denoStatus = "已安装（\(path)）"
+                self.installingDeno = false
+                if retryAfterSuccess {
+                    self.errorActionFailed = false
+                    self.errorActionStatus = "Deno 已安装，正在重新开始下载…"
+                    self.retryLastFailedDownload()
+                }
             } catch {
-                self.denoStatus = "安装失败：\(error.localizedDescription)"
+                let msg = "安装失败：\(error.localizedDescription)"
+                self.denoStatus = msg
+                self.installingDeno = false
+                if retryAfterSuccess {
+                    self.errorActionFailed = true
+                    self.errorActionStatus = msg
+                }
             }
-            self.installingDeno = false
         }
     }
 
@@ -956,20 +1003,43 @@ final class AppState: ObservableObject {
         }
     }
 
+    func retryLastFailedDownload() {
+        guard !isDownloading, !isUpdatingApp else { return }
+        if var job = suspended.last(where: { $0.link == lastActiveURL }) {
+            if job.gallery == nil && job.torrentFiles == nil {
+                job.quality = quality
+                job.codec = codecPreference
+                if let fmt = activeSelectedFormat(for: job.link) { job.format = fmt }
+            }
+            suspended.removeAll { $0.id == job.id }
+            launch([job])
+            return
+        }
+        if !lastActiveURL.isEmpty, linkLines.isEmpty {
+            replaceURLText(lastActiveURL)
+        }
+        startDownload()
+    }
+
     func performErrorAction(_ action: ErrorAction) {
         switch action {
         case .retry:
-            if let job = suspended.last(where: { $0.link == lastActiveURL }) { resume(job); return }
-            if !lastActiveURL.isEmpty, linkLines.isEmpty {
-                replaceURLText(lastActiveURL)
-            }
-            startDownload()
+            retryLastFailedDownload()
+        case .enableChromeAndRetry:
+            UserDefaults.standard.set(true, forKey: "VideoGrab.chromeFallback")
+            retryLastFailedDownload()
         case .updateCore:
-            updateCore()
+            updateCore(retryAfterSuccess: true)
         case .installDeno:
-            installDenoRuntime()
+            installDenoRuntime(retryAfterSuccess: true)
         case .openSettings:
-            MainWindowController.shared.show(tab: .settings)
+            MainWindowController.shared.show(tab: .settings, settingsPage: 0)
+        case .openAccounts:
+            MainWindowController.shared.show(tab: .settings, settingsPage: 2)
+        case .openFullDiskAccess:
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
+                NSWorkspace.shared.open(url)
+            }
         }
     }
 

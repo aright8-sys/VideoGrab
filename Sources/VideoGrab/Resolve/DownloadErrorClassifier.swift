@@ -13,16 +13,30 @@ enum DownloadFailureCategory: String, Equatable, Sendable {
 /// 失败后可一键触发的修复动作。
 enum ErrorAction: String, Equatable, Sendable {
     case retry
+    case enableChromeAndRetry
     case updateCore
     case installDeno
     case openSettings
+    case openAccounts
+    case openFullDiskAccess
 
     var buttonTitle: String {
         switch self {
-        case .retry:        return "重试"
-        case .updateCore:   return "更新内核"
-        case .installDeno:  return "安装 Deno"
-        case .openSettings: return "打开设置"
+        case .retry:                return "重试"
+        case .enableChromeAndRetry: return "读取 Chrome 并重试"
+        case .updateCore:           return "更新内核"
+        case .installDeno:          return "安装 Deno"
+        case .openSettings:         return "打开设置"
+        case .openAccounts:         return "账号设置"
+        case .openFullDiskAccess:   return "去开启权限"
+        }
+    }
+
+    func activeButtonTitle(updatingCore: Bool, installingDeno: Bool) -> String {
+        switch self {
+        case .updateCore where updatingCore:     return "正在更新内核…"
+        case .installDeno where installingDeno:  return "正在安装 Deno…"
+        default:                                 return buttonTitle
         }
     }
 }
@@ -35,10 +49,32 @@ struct ClassifiedError: Equatable, Sendable {
     let rawDetail: String
     let primaryAction: ErrorAction?
     let secondaryAction: ErrorAction?
+    let tertiaryAction: ErrorAction?
+
+    init(
+        category: DownloadFailureCategory,
+        title: String,
+        suggestion: String,
+        rawDetail: String,
+        primaryAction: ErrorAction?,
+        secondaryAction: ErrorAction?,
+        tertiaryAction: ErrorAction? = nil
+    ) {
+        self.category = category
+        self.title = title
+        self.suggestion = suggestion
+        self.rawDetail = rawDetail
+        self.primaryAction = primaryAction
+        self.secondaryAction = secondaryAction
+        self.tertiaryAction = tertiaryAction
+    }
 }
 
 enum DownloadErrorClassifier {
-    static func classify(_ rawMessage: String) -> ClassifiedError {
+    static func classify(
+        _ rawMessage: String,
+        chromeFallbackEnabled: Bool = UserDefaults.standard.bool(forKey: "VideoGrab.chromeFallback")
+    ) -> ClassifiedError {
         let trimmed = rawMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = trimmed.lowercased()
 
@@ -105,19 +141,57 @@ enum DownloadErrorClassifier {
             )
         }
 
-        // 5. 需要登录 / Cookie / 401
+        // 4.5. Chrome Cookie / 钥匙串 / App 数据权限异常
         if containsAny(lower, [
-            "sign in", "login", "cookies", "401", "unauthorized",
-            "not a bot", "confirm you’re not a bot", "confirm you're not a bot",
-            "members-only", "需要登录", "大会员", "仅限会员"
+            "find-generic-password failed", "cannot decrypt v10 cookies",
+            "failed to decrypt cookie", "chrome keychain access failed"
         ]) {
             return ClassifiedError(
                 category: .needsLogin,
-                title: "需要登录态或 Cookie",
-                suggestion: "请先在 Chrome 登录该网站后重试（若刚更新过浏览器，请允许读取钥匙串或更新内核）。",
+                title: "未能读取 Chrome 钥匙串授权",
+                suggestion: "请在弹出的钥匙串窗口输入开机密码并点「始终允许」后重试；也可在账号设置中单独登录。",
                 rawDetail: trimmed,
                 primaryAction: .retry,
-                secondaryAction: .updateCore
+                secondaryAction: .openAccounts
+            )
+        }
+        if lower.contains("chrome data access denied")
+            || (containsAny(lower, ["could not find chrome cookies database", "operation not permitted"])
+                && containsAny(lower, ["chrome", "cookies", "google/chrome"])) {
+            return ClassifiedError(
+                category: .needsLogin,
+                title: "需要开启「完全磁盘访问权限」才能读 Chrome",
+                suggestion: "macOS 保护了 Chrome 登录数据且不会自动弹窗（钥匙串授权不含此项）。请点「去开启权限」，在列表中打开 VideoGrab（若已有旧版记录，请选中后点「-」移除再点「+」重新添加），完成后点「重试」；也可点「账号设置」在独立窗口登录。",
+                rawDetail: trimmed,
+                primaryAction: .openFullDiskAccess,
+                secondaryAction: .retry,
+                tertiaryAction: .openAccounts
+            )
+        }
+
+        // 5. 需要登录 / Cookie / 401
+        if containsAny(lower, [
+            "sign in", "login", "login_required", "cookies", "401", "unauthorized",
+            "not a bot", "confirm you’re not a bot", "confirm you're not a bot",
+            "members-only", "需要登录", "大会员", "仅限会员"
+        ]) {
+            if !chromeFallbackEnabled {
+                return ClassifiedError(
+                    category: .needsLogin,
+                    title: "需要登录态或 Cookie",
+                    suggestion: "若已在 Chrome 登录该网站，点「读取 Chrome 并重试」（首次需在系统弹窗点允许）；也可在账号设置中登录。",
+                    rawDetail: trimmed,
+                    primaryAction: .enableChromeAndRetry,
+                    secondaryAction: .openAccounts
+                )
+            }
+            return ClassifiedError(
+                category: .needsLogin,
+                title: "需要登录态或 Cookie",
+                suggestion: "已尝试读取 Chrome 但未检测到有效登录，请确认已在 Chrome 登录该网站后重试，或在账号设置中登录。",
+                rawDetail: trimmed,
+                primaryAction: .retry,
+                secondaryAction: .openAccounts
             )
         }
 

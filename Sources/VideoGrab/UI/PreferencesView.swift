@@ -4,20 +4,20 @@ struct PreferencesView: View {
     @ObservedObject var state: AppState
     @ObservedObject var prefs: HUDPreferences
     @ObservedObject var hud: HUDPanelController
+    @ObservedObject var router: MainWindowRouter
     @AppStorage("VideoGrab.proxyMode") private var proxy = ProxyChoice.auto
     @AppStorage("VideoGrab.proxyURL") private var address = "http://127.0.0.1:7897"
     @State private var copied = false
-    @State private var page = 0
     var body: some View {
         VStack(spacing: 12) {
-            Picker("设置", selection: $page) {
+            Picker("设置", selection: $router.settingsPage) {
                 Text("通用").tag(0)
                 Text("悬浮窗").tag(1)
                 Text("账号").tag(2)
                 Text("关于").tag(3)
             }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 390).padding(.top, 20)
             Form {
-                switch page {
+                switch router.settingsPage {
                 case 1: appearance
                 case 2: AccountsView()
                 case 3: about
