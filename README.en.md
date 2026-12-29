@@ -37,7 +37,7 @@ Hover at the top center of your screen or press **Control–Option–D**. On dis
 
 Use the window icon to manage tasks and accounts. Closing the main window keeps the panel available. To quit, choose Settings → About → Quit VideoGrab.
 
-## What's in 3.0.6
+## What's in 3.0.7
 
 - Open a finished download or reveal it in Finder. Dismissing the result keeps the file and its history entry.
 - Pause and resume downloads, choose playlist items or torrent files, and search past downloads.
@@ -47,6 +47,12 @@ Use the window icon to manage tasks and accounts. Closing the main window keeps 
 See [components and licenses](docs/components.md) and [test results](docs/verification.md).
 
 ## 🆕 Changelog
+
+### v3.0.7 — Fix YouTube Chrome cookie auth & core update auto-retry
+
+- 🔧 **Fixed YouTube & multi-profile Chrome cookie fallback** — extended opt-in Chrome cookie reading to YouTube, X, Douyin, and Kuaishou, automatically selecting the Chrome profile signed in to the target site; preserved `.google.com` auth cookies for YouTube imports/sign-in and added a standard Safari user agent to the standalone login window.
+- 🔐 **Clearer macOS permission guidance** — pre-checks Chrome directory readability so public videos still download when Full Disk Access is off, distinguishes Keychain denial from Full Disk Access protection, and adds one-click "Read Chrome & Retry" and "Open Permissions" actions.
+- 🔄 **Live "Update core" feedback & auto-retry** — clicking "Update core" or "Install Deno" on an error card now displays live progress and automatically retries the failed download upon completion; fixed fragment HTTP 403 retry detection when `--abort-on-unavailable-fragments` overwrites the final error line.
 
 ### v3.0.6 — Fix Xinpianchang downloads & format probing
 
@@ -161,7 +167,7 @@ The "Check for updates" button in Settings → About upgrades VideoGrab itself. 
 
 ## Build & run
 
-Use an Apple Silicon Mac with Xcode Command Line Tools, Python 3 and a Go toolchain compatible with `engine/go.mod`. The first build creates an isolated Python environment in `.build/oss/` and builds the media tools. Run `./build-app.sh` and open `dist/3.0.6/VideoGrab.app`. Build outputs include ZIP, DMG, media component sources, a manifest and checksums.
+Use an Apple Silicon Mac with Xcode Command Line Tools, Python 3 and a Go toolchain compatible with `engine/go.mod`. The first build creates an isolated Python environment in `.build/oss/` and builds the media tools. Run `./build-app.sh` and open `dist/3.0.7/VideoGrab.app`. Build outputs include ZIP, DMG, media component sources, a manifest and checksums.
 
 ### Notes
 

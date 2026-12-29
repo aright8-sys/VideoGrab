@@ -1,3 +1,14 @@
+# VideoGrab 3.0.7 发布验证
+
+2026-12-30，Apple Silicon。主程序、vg-engine 和 FFmpeg 的最低系统版本均为 macOS 14.0。
+
+- 64 项本地 Swift 测试、Go 引擎测试及媒体导出集成测试全部通过，覆盖多 Chrome 配置文件登录态识别、分片 403 中止后自动重试、钥匙串与磁盘权限分级诊断及 YouTube 关联域 Cookie 解析。
+- 实机验证开启完全磁盘访问权限与 Chrome 登录回退后，受真人验证限制的 YouTube 原画视频完整解析并下载成功。
+- 使用 3.0.6 与 3.0.7 构建包验证自动更新 ZIP 校验、正常替换与失败回滚。DMG、ZIP 与应用签名及 SHA-256 摘要校验通过。
+- 以上验证使用本地签名包，未进行 Apple 公证。
+
+---
+
 # VideoGrab 3.0.6 发布验证
 
 2026-12-26，Apple Silicon。主程序、vg-engine 和 FFmpeg 的最低系统版本均为 macOS 14.0。
